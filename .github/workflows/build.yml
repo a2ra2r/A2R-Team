@@ -1,0 +1,99 @@
+name: Build A2R Team APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+
+      - name: Initialize Flutter Project & Generate pubspec.yaml
+        run: |
+          flutter create --org com.a2r --project-name a2r_team temp_app
+          cp -r temp_app/android ./android
+          rm -rf temp_app
+          mkdir -p lib assets
+          cp main.dart lib/main.dart
+          if [ -f "جوكر.xlsx" ]; then cp "جوكر.xlsx" assets/joker.xlsx; fi
+          if [ -f "مشرف.xlsx" ]; then cp "مشرف.xlsx" assets/supervisor.xlsx; fi
+          if [ -f "ManPower.xlsx" ]; then cp "ManPower.xlsx" assets/manpower.xlsx; fi
+
+          python3 - << 'PYEOF'
+          pubspec = '''name: a2r_team
+          description: A2R Team - Vacation, Joker & Supervisor Manager
+          publish_to: 'none'
+          version: 1.0.0+1
+
+          environment:
+            sdk: '>=3.2.0 <4.0.0'
+
+          dependencies:
+            flutter:
+              sdk: flutter
+            shared_preferences: ^2.3.2
+            excel: ^4.0.6
+            path_provider: ^2.1.4
+            permission_handler: ^11.3.1
+            share_plus: ^10.0.2
+
+          dev_dependencies:
+            flutter_test:
+              sdk: flutter
+            flutter_launcher_icons: ^0.14.1
+
+          flutter_launcher_icons:
+            android: true
+            ios: false
+            image_path: "app_icon.png"
+            adaptive_icon_background: "#2A3B45"
+            adaptive_icon_foreground: "app_icon.png"
+
+          flutter:
+            uses-material-design: true
+            assets:
+              - assets/
+          '''
+          import textwrap
+          with open('pubspec.yaml', 'w', encoding='utf-8') as f:
+              f.write(textwrap.dedent(pubspec).lstrip())
+          PYEOF
+
+      - name: Configure Android App Name & Permissions
+        run: |
+          sed -i 's/android:label="a2r_team"/android:label="A2R Team"/g' android/app/src/main/AndroidManifest.xml
+          sed -i '/<application/i \    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>\n    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>' android/app/src/main/AndroidManifest.xml
+
+      - name: Install Dependencies
+        run: flutter pub get
+
+      - name: Generate App Icon
+        run: |
+          if [ -f "app_icon.png" ]; then
+            dart run flutter_launcher_icons
+          fi
+
+      - name: Build Release APK
+        run: flutter build apk --release
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: A2R-Team-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
+.
