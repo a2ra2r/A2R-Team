@@ -967,6 +967,7 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
       DailyTab(
         employees: employees,
         records: records,
+        weeklyJokers: weeklyJokers,
         rotationSwapped: rotationSwapped,
         onAdd: (r) async {
           setState(() => records.insert(0, r));
@@ -1082,6 +1083,7 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
 class DailyTab extends StatefulWidget {
   final List<Employee> employees;
   final List<DailyRecord> records;
+  final Map<String, Map<String, Map<String, String>>> weeklyJokers;
   final bool rotationSwapped;
   final Future<void> Function(DailyRecord) onAdd;
   final Future<void> Function(String) onDelete;
@@ -1091,6 +1093,7 @@ class DailyTab extends StatefulWidget {
     super.key,
     required this.employees,
     required this.records,
+    required this.weeklyJokers,
     required this.rotationSwapped,
     required this.onAdd,
     required this.onDelete,
@@ -1104,72 +1107,282 @@ class DailyTab extends StatefulWidget {
 class _DailyTabState extends State<DailyTab> {
   DateTime selectedDate = DateTime.now();
 
-  Map<String, int> _computePresentHeadcount(List<DailyRecord> dayRecords) {
-    final Map<String, int> counts = {
-      for (final u in unitRequiredHeadcount.keys) u: 0
+  String? _matchUnitKey(String rawUnit) {
+    final norm = normalizeAr(rawUnit.replaceAll('(تغطية)', '').trim());
+    if (norm.isEmpty) return null;
+    for (final unitKey in unitRequiredHeadcount.keys) {
+      final kNorm = normalizeAr(unitKey);
+      if (norm == kNorm || norm.contains(kNorm)) {
+        return unitKey;
+      }
+    }
+    return null;
+  }
+
+  Map<String, List<Map<String, String>>> _computeUnitRoster(
+      List<DailyRecord> dayRecords) {
+    final Map<String, List<Map<String, String>>> roster = {
+      for (final u in unitRequiredHeadcount.keys) u: []
     };
+
     final isLeave = (String t) =>
         t == 'اعتيادي' || t == 'عارضة' || t == 'مرضي' || t == 'غياب';
     final onLeaveIds = dayRecords
         .where((r) => isLeave(r.type))
         .map((r) => r.employeeId)
         .toSet();
+    final onLeaveNames = dayRecords
+        .where((r) => isLeave(r.type))
+        .map((r) => normalizeAr(shortName(r.employeeName)))
+        .toSet();
+
+    // 1) التغطيات المسجلة اليوم في اليومية (لها أعلى أولوية وتنقل الفرد من وحدته الأصلية للوحدة اللي بيغطيها)
+    final Map<String, DailyRecord> activeCoverByJoker = {};
+    for (final r in dayRecords) {
+      if (r.coveredBy.isNotEmpty) {
+        activeCoverByJoker[normalizeAr(shortName(r.coveredBy))] = r;
+      }
+    }
+
+    // 2) جدول الأسبوع اليدوي إن وجد لهذا اليوم
+    final sat = getNearestSaturday(selectedDate);
+    final wkKey = formatDateIso(sat);
+    final dayIdx = selectedDate.difference(sat).inDays;
+    final Map<String, String> manualDayMap =
+        (dayIdx >= 0 && dayIdx < 6 && widget.weeklyJokers.containsKey(wkKey))
+            ? (widget.weeklyJokers[wkKey]?['$dayIdx'] ?? {})
+            : {};
+
+    String? manualAssignmentFor(String nameNorm) {
+      for (final entry in manualDayMap.entries) {
+        if (normalizeAr(shortName(entry.key)) == nameNorm) {
+          return entry.value;
+        }
+      }
+      return null;
+    }
+
     final isSat = selectedDate.weekday == DateTime.saturday;
+    final Set<String> placedJokerNames = {};
 
     for (final emp in widget.employees) {
       if (emp.role == 'مشرف') continue;
-      if (onLeaveIds.contains(emp.id)) continue;
+      final sName = shortName(emp.name);
+      final nameNorm = normalizeAr(sName);
+      if (onLeaveIds.contains(emp.id) || onLeaveNames.contains(nameNorm)) {
+        continue;
+      }
+
+      // أولوية 1: لو الفرد ده مكتوب "تغطية" في اليومية -> ينضم لقوة الوحدة اللي بيغطيها فقط
+      if (activeCoverByJoker.containsKey(nameNorm)) {
+        final rec = activeCoverByJoker[nameNorm]!;
+        final targetUnit = _matchUnitKey(rec.unit);
+        if (targetUnit != null) {
+          roster[targetUnit]!.add({
+            'name': sName,
+            'tag': 'تغطية لـ ${shortName(rec.employeeName)}',
+          });
+          placedJokerNames.add(nameNorm);
+        }
+        continue;
+      }
+
+      // أولوية 2: لو متسجل له تعديل يدوي في جدول الأسبوع لهذا اليوم
+      final manualVal = manualAssignmentFor(nameNorm);
+      if (manualVal != null && manualVal.trim().isNotEmpty) {
+        if (manualVal.trim() == 'إجازة') continue;
+        final targetUnit = _matchUnitKey(manualVal);
+        if (targetUnit != null) {
+          final isCov = manualVal.contains('تغطية');
+          roster[targetUnit]!.add({
+            'name': sName,
+            'tag': isCov ? 'تغطية (جدول الأسبوع)' : 'جدول الأسبوع',
+          });
+          placedJokerNames.add(nameNorm);
+          continue;
+        }
+      }
 
       final uNorm = normalizeAr(emp.unit);
       if (uNorm.contains('تغطيات') || uNorm.contains('الاسكندريه')) continue;
 
-      // موظفي التناوب
-      if (uNorm.contains('تناوب')) {
-        final nameNorm = normalizeAr(shortName(emp.name));
-        if (nameNorm == normalizeAr('محمد زكريا')) {
-          final target = widget.rotationSwapped ? 'برج العرب' : 'أبيس';
-          counts[target] = (counts[target] ?? 0) + 1;
-        } else if (nameNorm == normalizeAr('احمد فريد')) {
-          final target = widget.rotationSwapped ? 'أبيس' : 'برج العرب';
-          counts[target] = (counts[target] ?? 0) + 1;
-        } else if (uNorm.contains('محرم')) {
-          counts['محرم بك'] = (counts['محرم بك'] ?? 0) + 1;
-        } else {
-          counts['أبيس'] = (counts['أبيس'] ?? 0) + 1;
-        }
-        continue;
-      }
-
-      // قاعدة السبت: خدمات مصر -> أبيس (+1)
+      // أولوية 3: قاعدة السبت (خدمات مصر -> أبيس)
       if (isSat && uNorm.contains('خدمات مصر')) {
-        counts['أبيس'] = (counts['أبيس'] ?? 0) + 1;
+        roster['أبيس']!.add({'name': sName, 'tag': 'قاعدة السبت'});
         continue;
       }
 
-      for (final unitKey in counts.keys) {
-        if (uNorm == normalizeAr(unitKey) ||
-            uNorm.contains(normalizeAr(unitKey))) {
-          counts[unitKey] = (counts[unitKey] ?? 0) + 1;
-          break;
+      // أولوية 4: موظفي التناوب (لو لم يتم تغييرهم يدوياً أو تكليفهم بتغطية)
+      if (uNorm.contains('تناوب')) {
+        String target;
+        if (nameNorm == normalizeAr('محمد زكريا')) {
+          target = widget.rotationSwapped ? 'برج العرب' : 'أبيس';
+        } else if (nameNorm == normalizeAr('احمد فريد')) {
+          target = widget.rotationSwapped ? 'أبيس' : 'برج العرب';
+        } else if (uNorm.contains('محرم')) {
+          target = 'محرم بك';
+        } else {
+          target = 'أبيس';
         }
+        roster[target]!.add({'name': sName, 'tag': 'تناوب'});
+        continue;
+      }
+
+      // أولوية 5: الوحدة الأساسية للموظف
+      final unitKey = _matchUnitKey(emp.unit);
+      if (unitKey != null) {
+        roster[unitKey]!.add({
+          'name': sName,
+          'tag': emp.role == 'جوكر' ? 'جوكر ثابت' : 'أساسي',
+        });
       }
     }
 
-    // إضافة التغطيات المسجلة اليوم
-    for (final r in dayRecords) {
-      if (r.coveredBy.isNotEmpty) {
-        final rUnitNorm = normalizeAr(r.unit);
-        for (final unitKey in counts.keys) {
-          if (rUnitNorm == normalizeAr(unitKey) ||
-              rUnitNorm.contains(normalizeAr(unitKey))) {
-            counts[unitKey] = (counts[unitKey] ?? 0) + 1;
-            break;
-          }
+    // في حالة وجود اسم تغطية مكتوب ولم يطابق قائمة الموظفين
+    activeCoverByJoker.forEach((jNorm, rec) {
+      if (!placedJokerNames.contains(jNorm) && !onLeaveNames.contains(jNorm)) {
+        final targetUnit = _matchUnitKey(rec.unit);
+        if (targetUnit != null) {
+          roster[targetUnit]!.add({
+            'name': shortName(rec.coveredBy),
+            'tag': 'تغطية لـ ${shortName(rec.employeeName)}',
+          });
         }
       }
-    }
+    });
 
-    return counts;
+    return roster;
+  }
+
+  void _openUnitRosterSheet(
+      String unit, int req, bool isOff, List<Map<String, String>> members) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF1E293B),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'المتواجدين في $unit',
+                  style: const TextStyle(
+                      fontSize: 18, fontWeight: FontWeight.bold),
+                ),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: isOff
+                        ? const Color(0xFF38BDF8).withOpacity(0.2)
+                        : members.length >= req
+                            ? const Color(0xFF22C55E).withOpacity(0.2)
+                            : Colors.redAccent.withOpacity(0.2),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    isOff ? 'إجازة رسمية' : '${members.length} / $req',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: isOff
+                          ? const Color(0xFF38BDF8)
+                          : members.length >= req
+                              ? const Color(0xFF22C55E)
+                              : Colors.redAccent,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '${weekdayName(selectedDate)} - ${formatArabicDate(selectedDate)}',
+              style: const TextStyle(fontSize: 12, color: Colors.white60),
+            ),
+            const Divider(height: 22, color: Colors.white12),
+            if (members.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 20),
+                child: Center(
+                  child: Text(
+                    isOff
+                        ? 'الوحدة إجازة رسمية اليوم'
+                        : 'لا يوجد أفراد متواجدين في هذه الوحدة حالياً',
+                    style: const TextStyle(color: Colors.white60),
+                  ),
+                ),
+              )
+            else
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: members.length,
+                  separatorBuilder: (_, __) =>
+                      const Divider(height: 1, color: Colors.white10),
+                  itemBuilder: (_, i) {
+                    final m = members[i];
+                    final tag = m['tag'] ?? '';
+                    final isCov = tag.contains('تغطية');
+                    final isRot = tag.contains('تناوب');
+                    return ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: CircleAvatar(
+                        radius: 16,
+                        backgroundColor: isCov
+                            ? Colors.amber.withOpacity(0.2)
+                            : isRot
+                                ? const Color(0xFF38BDF8).withOpacity(0.2)
+                                : const Color(0xFF22C55E).withOpacity(0.2),
+                        child: Text(
+                          '${i + 1}',
+                          style: const TextStyle(
+                              fontSize: 12, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      title: Text(
+                        m['name'] ?? '',
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      trailing: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: isCov
+                              ? Colors.amber.withOpacity(0.18)
+                              : isRot
+                                  ? const Color(0xFF38BDF8).withOpacity(0.18)
+                                  : Colors.white10,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          tag,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: isCov
+                                ? Colors.amber
+                                : isRot
+                                    ? const Color(0xFF38BDF8)
+                                    : Colors.white70,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   List<String> _detectDailyConflicts(List<DailyRecord> dayRecords) {
@@ -1416,7 +1629,7 @@ class _DailyTabState extends State<DailyTab> {
     final iso = formatDateIso(selectedDate);
     final dayRecords = widget.records.where((r) => r.date == iso).toList();
     final conflicts = _detectDailyConflicts(dayRecords);
-    final headcount = _computePresentHeadcount(dayRecords);
+    final unitRoster = _computeUnitRoster(dayRecords);
     final isSat = selectedDate.weekday == DateTime.saturday;
 
     return Scaffold(
@@ -1498,7 +1711,8 @@ class _DailyTabState extends State<DailyTab> {
                 final req = (isSat && unit == 'مجمع خدمات مصر')
                     ? 0
                     : unitRequiredHeadcount[unit]!;
-                final present = headcount[unit] ?? 0;
+                final members = unitRoster[unit] ?? [];
+                final present = members.length;
                 final isOff = isSat && unit == 'مجمع خدمات مصر';
                 final isOk = present >= req;
                 final bg = isOff
@@ -1511,31 +1725,35 @@ class _DailyTabState extends State<DailyTab> {
                     : isOk
                         ? const Color(0xFF22C55E)
                         : Colors.redAccent;
-                return Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: bg,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: fg.withOpacity(0.5)),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        unit,
-                        style: const TextStyle(
-                            fontSize: 12, fontWeight: FontWeight.bold),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        isOff ? 'إجازة' : '$present/$req',
-                        style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            color: fg),
-                      ),
-                    ],
+                return InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () => _openUnitRosterSheet(unit, req, isOff, members),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: bg,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: fg.withOpacity(0.5)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          unit,
+                          style: const TextStyle(
+                              fontSize: 12, fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          isOff ? 'إجازة' : '$present/$req',
+                          style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: fg),
+                        ),
+                      ],
+                    ),
                   ),
                 );
               },
