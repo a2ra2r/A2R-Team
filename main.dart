@@ -224,6 +224,22 @@ Future<Directory> getA2RDirectory() async {
   return fallback;
 }
 
+
+Future<xls.Excel> loadTemplateExcel(String assetPath) async {
+  try {
+    final data = await rootBundle.load(assetPath);
+    final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    return xls.Excel.decodeBytes(bytes);
+  } catch (_) {
+    return xls.Excel.createExcel();
+  }
+}
+
+xls.Sheet getFirstSheet(xls.Excel ex) {
+  final name = ex.getDefaultSheet() ?? ex.tables.keys.first;
+  return ex[name];
+}
+
 // ==================== MAIN SCREEN ====================
 
 class MainHomeScreen extends StatefulWidget {
@@ -919,15 +935,14 @@ class _WeeklyTabState extends State<WeeklyTab> {
 
   Future<void> _exportCompanyJokersSheet() async {
     final data = _getOrBuildWeek();
-    final ex = xls.Excel.createExcel();
-    final s = ex['Sheet1'];
+    final ex = await loadTemplateExcel('assets/joker.xlsx');
+    final s = getFirstSheet(ex);
     s.isRTL = true;
 
-    final headers = ['#', 'اليوم و التاريخ', 'المحافظه', ...widget.jokerNames];
-    for (int c = 0; c < headers.length; c++) {
+    for (int j = 0; j < widget.jokerNames.length; j++) {
       s
-          .cell(xls.CellIndex.indexByColumnRow(columnIndex: c, rowIndex: 0))
-          .value = xls.TextCellValue(headers[c]);
+          .cell(xls.CellIndex.indexByColumnRow(columnIndex: j + 3, rowIndex: 0))
+          .value = xls.TextCellValue(widget.jokerNames[j]);
     }
 
     for (int d = 0; d < 6; d++) {
@@ -975,16 +990,9 @@ class _WeeklyTabState extends State<WeeklyTab> {
           ),
         );
 
-    final ex = xls.Excel.createExcel();
-    final s = ex['Sheet1'];
+    final ex = await loadTemplateExcel('assets/supervisor.xlsx');
+    final s = getFirstSheet(ex);
     s.isRTL = true;
-
-    final headers = ['#', 'اليوم و التاريخ', 'اسم المشرف', 'الوحده', 'المحافظه'];
-    for (int c = 0; c < headers.length; c++) {
-      s
-          .cell(xls.CellIndex.indexByColumnRow(columnIndex: c, rowIndex: 0))
-          .value = xls.TextCellValue(headers[c]);
-    }
 
     for (int d = 0; d < list.length; d++) {
       final dt = weekStart.add(Duration(days: d));
@@ -1242,30 +1250,9 @@ class _MonthlyTabState extends State<MonthlyTab> {
 
   Future<void> _exportManPower() async {
     final recs = _filtered();
-    final ex = xls.Excel.createExcel();
-    final s = ex['Sheet1'];
+    final ex = await loadTemplateExcel('assets/manpower.xlsx');
+    final s = getFirstSheet(ex);
     s.isRTL = true;
-
-    final headers = [
-      '#',
-      'اسم الموظف',
-      'اسم الوحده',
-      'المحافظه',
-      'اجمالي الاجازات الاعتيادي',
-      'اجمالي الاجازات العارضه',
-      'اجمالي الغياب بدون اذن',
-      'اجازه مرضي (شهاده معتمده بالختم)',
-      'عدد ايام التاخير',
-      'اجمالي جذاءات التاخيرات',
-      'جذاء اداري',
-      'سبب الجذاء',
-      'ملاحظات'
-    ];
-    for (int c = 0; c < headers.length; c++) {
-      s
-          .cell(xls.CellIndex.indexByColumnRow(columnIndex: c, rowIndex: 0))
-          .value = xls.TextCellValue(headers[c]);
-    }
 
     for (int i = 0; i < widget.employees.length; i++) {
       final emp = widget.employees[i];
@@ -1577,25 +1564,45 @@ class TeamTab extends StatelessWidget {
         icon: const Icon(Icons.person_add_rounded),
         label: const Text('إضافة فرد'),
       ),
-      body: ListView.builder(
+      body: ReorderableListView.builder(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 90),
+        buildDefaultDragHandles: false,
         itemCount: employees.length,
+        onReorder: (oldIndex, newIndex) async {
+          if (newIndex > oldIndex) newIndex -= 1;
+          final item = employees.removeAt(oldIndex);
+          employees.insert(newIndex, item);
+          await onChanged();
+        },
         itemBuilder: (_, i) {
           final e = employees[i];
           return Card(
+            key: ValueKey(e.id),
             color: const Color(0xFF1E293B),
             margin: const EdgeInsets.only(bottom: 8),
             child: ListTile(
-              leading: CircleAvatar(
-                backgroundColor: e.role == 'جوكر'
-                    ? Colors.amber.withOpacity(0.2)
-                    : e.role == 'مشرف'
-                        ? const Color(0xFF38BDF8).withOpacity(0.2)
-                        : const Color(0xFF22C55E).withOpacity(0.2),
-                child: Text(
-                  e.role[0],
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
+              leading: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ReorderableDragStartListener(
+                    index: i,
+                    child: const Padding(
+                      padding: EdgeInsets.only(left: 8),
+                      child: Icon(Icons.drag_handle_rounded, color: Colors.white54),
+                    ),
+                  ),
+                  CircleAvatar(
+                    backgroundColor: e.role == 'جوكر'
+                        ? Colors.amber.withOpacity(0.2)
+                        : e.role == 'مشرف'
+                            ? const Color(0xFF38BDF8).withOpacity(0.2)
+                            : const Color(0xFF22C55E).withOpacity(0.2),
+                    child: Text(
+                      '${i + 1}',
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ],
               ),
               title: Text(e.name,
                   style: const TextStyle(fontWeight: FontWeight.bold)),
