@@ -859,7 +859,7 @@ Map<String, String> buildSmartDayJokerMap({
     } else if (n == normalizeAr('محمد احمد')) {
       def = 'أبيس';
     } else if (n == normalizeAr('باسم محمد')) {
-      def = 'دعم وتغطيات';
+      def = 'المنتزه';
     } else if (n == normalizeAr('باسم مصطفي')) {
       def = 'المنتزه';
     } else if (n == normalizeAr('محمد زكريا')) {
@@ -877,18 +877,23 @@ Map<String, String> buildSmartDayJokerMap({
     dayMap[name] = statusFor(name, def);
   }
 
-  // قاعدة محرم بك: لو أحمد وليد إجازة أو اتحرك لأبيس، وباسم محمد فاضي -> باسم محمد يغطي محرم بك
+  // قاعدة باسم محمد ↔ أحمد وليد:
+  // طول تواجد أحمد وليد في محرم بك -> باسم محمد في المنتزه
+  // طول تواجد أحمد وليد في أبيس أو إجازة -> باسم محمد في محرم بك (تغطية)
   String? walidKey;
   String? bassemKey;
   for (final k in dayMap.keys) {
     if (normalizeAr(shortName(k)) == normalizeAr('احمد وليد')) walidKey = k;
     if (normalizeAr(shortName(k)) == normalizeAr('باسم محمد')) bassemKey = k;
   }
-  if (walidKey != null &&
-      bassemKey != null &&
-      dayMap[walidKey] != 'محرم بك' &&
-      dayMap[bassemKey] == 'دعم وتغطيات') {
-    dayMap[bassemKey] = 'محرم بك (تغطية)';
+  if (bassemKey != null) {
+    final walidStatus =
+        walidKey != null ? (dayMap[walidKey] ?? 'محرم بك') : statusFor('احمد وليد', 'محرم بك');
+    final walidInMoharam =
+        walidStatus != 'إجازة' && matchUnitKeyGlobal(walidStatus) == 'محرم بك';
+    if (!walidInMoharam && dayMap[bassemKey] == 'المنتزه') {
+      dayMap[bassemKey] = 'محرم بك (تغطية)';
+    }
   }
 
   return dayMap;
@@ -1183,7 +1188,28 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
           _snack('تم تسجيل ${r.type} لـ ${shortName(r.employeeName)}');
         },
         onDelete: (id) async {
-          setState(() => records.removeWhere((e) => e.id == id));
+          setState(() {
+            final removed = records.where((e) => e.id == id).toList();
+            records.removeWhere((e) => e.id == id);
+            if (removed.isNotEmpty) {
+              final dt = DateTime.tryParse(removed.first.date);
+              if (dt != null) {
+                final sat = getNearestSaturday(dt);
+                final wkKey = formatDateIso(sat);
+                final dayIdx = dt.difference(sat).inDays;
+                if (dayIdx >= 0 && dayIdx < 6) {
+                  weeklyJokers.putIfAbsent(wkKey, () => {});
+                  weeklyJokers[wkKey]!['$dayIdx'] = buildSmartDayJokerMap(
+                    dt: dt,
+                    jokerNames: activeJokerNames,
+                    employees: employees,
+                    records: records,
+                    rotationSwapped: rotationSwapped,
+                  );
+                }
+              }
+            }
+          });
           await _saveAll();
         },
         onNotify: _snack,
@@ -2716,6 +2742,29 @@ class _WeeklyTabState extends State<WeeklyTab> {
                 final data = _getOrBuildWeek();
                 data['$dayIndex'] ??= {};
                 data['$dayIndex']![jokerName] = val;
+                if (normalizeAr(jokerName) == normalizeAr('احمد وليد')) {
+                  String? bassemKey;
+                  for (final k in widget.jokerNames) {
+                    if (normalizeAr(shortName(k)) == normalizeAr('باسم محمد')) {
+                      bassemKey = k;
+                      break;
+                    }
+                  }
+                  if (bassemKey != null) {
+                    final curBassem = (data['$dayIndex']![bassemKey] ?? '').trim();
+                    final canAutoSwitch = curBassem.isEmpty ||
+                        curBassem == 'المنتزه' ||
+                        curBassem == 'محرم بك' ||
+                        curBassem == 'محرم بك (تغطية)' ||
+                        curBassem == 'دعم وتغطيات';
+                    if (canAutoSwitch) {
+                      final walidInMoharam = val != 'إجازة' &&
+                          matchUnitKeyGlobal(val) == 'محرم بك';
+                      data['$dayIndex']![bassemKey] =
+                          walidInMoharam ? 'المنتزه' : 'محرم بك (تغطية)';
+                    }
+                  }
+                }
                 if (normalizeAr(jokerName) == normalizeAr('باسم مصطفي') &&
                     val != 'المنتزه' &&
                     val != 'مرور المنتزه' &&
