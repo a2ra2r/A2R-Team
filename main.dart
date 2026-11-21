@@ -8,6 +8,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:open_filex/open_filex.dart';
+import 'package:archive/archive.dart';
+import 'package:xml/xml.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -336,6 +338,316 @@ xls.Sheet getFirstSheet(xls.Excel ex) {
   return ex[name];
 }
 
+String colIndexToLetters(int col1Based) {
+  int n = col1Based;
+  String s = '';
+  while (n > 0) {
+    int rem = (n - 1) % 26;
+    s = String.fromCharCode(65 + rem) + s;
+    n = (n - 1) ~/ 26;
+  }
+  return s;
+}
+
+int colLettersToIndex(String cellRef) {
+  final letters = cellRef.replaceAll(RegExp(r'[0-9]'), '');
+  int res = 0;
+  for (int i = 0; i < letters.length; i++) {
+    res = res * 26 + (letters.codeUnitAt(i) - 64);
+  }
+  return res;
+}
+
+Future<List<int>> loadTemplateBytes(
+    String templateFileName, String assetPath) async {
+  try {
+    final dir = await getA2RDirectory();
+    final localFile = File('${dir.path}/Templates/$templateFileName');
+    if (await localFile.exists()) {
+      return await localFile.readAsBytes();
+    }
+  } catch (_) {}
+  final data = await rootBundle.load(assetPath);
+  return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+}
+
+List<int> patchXlsxTemplateBytes(
+  List<int> templateBytes,
+  Map<int, Map<int, dynamic>> cellUpdates, {
+  Map<int, String>? headerUpdates,
+  int? minCols,
+  int? minRows,
+}) {
+  final archive = ZipDecoder().decodeBytes(templateBytes);
+  final outArchive = Archive();
+
+  int maxCol = minCols ?? 1;
+  int maxRow = minRows ?? 1;
+  cellUpdates.forEach((r, cols) {
+    if (r > maxRow) maxRow = r;
+    cols.forEach((c, _) {
+      if (c > maxCol) maxCol = c;
+    });
+  });
+  headerUpdates?.forEach((c, _) {
+    if (c > maxCol) maxCol = c;
+  });
+
+  for (final file in archive.files) {
+    if (!file.isFile) {
+      outArchive.addFile(file);
+      continue;
+    }
+
+    if (file.name == 'xl/worksheets/sheet1.xml') {
+      final xmlStr = utf8.decode(file.content as List<int>);
+      final doc = XmlDocument.parse(xmlStr);
+      final sheetData = doc.findAllElements('sheetData').first;
+
+      // Update dimension ref if needed
+      final dimEls = doc.findAllElements('dimension');
+      if (dimEls.isNotEmpty) {
+        final dimEl = dimEls.first;
+        final curRef = dimEl.getAttribute('ref') ?? 'A1:A1';
+        final parts = curRef.split(':');
+        int curMaxCol = maxCol;
+        int curMaxRow = maxRow;
+        if (parts.length == 2) {
+          final endCol = colLettersToIndex(parts[1]);
+          final endRow =
+              int.tryParse(parts[1].replaceAll(RegExp(r'[^0-9]'), '')) ?? 1;
+          if (endCol > curMaxCol) curMaxCol = endCol;
+          if (endRow > curMaxRow) curMaxRow = endRow;
+        }
+        dimEl.setAttribute(
+            'ref', 'A1:${colIndexToLetters(curMaxCol)}$curMaxRow');
+      }
+
+      // Helper to set a single cell while preserving its original style 's'
+      void setCell(int rIdx, int cIdx, dynamic val) {
+        XmlElement? rowEl;
+        for (final el in sheetData.children.whereType<XmlElement>()) {
+          if (el.name.local == 'row' && el.getAttribute('r') == '$rIdx') {
+            rowEl = el;
+            break;
+          }
+        }
+        if (rowEl == null) {
+          // Clone attributes from row 2 if available to preserve row height
+          String? ht;
+          for (final el in sheetData.children.whereType<XmlElement>()) {
+            if (el.name.local == 'row' && el.getAttribute('r') == '2') {
+              ht = el.getAttribute('ht');
+              break;
+            }
+          }
+          final attrs = <XmlAttribute>[XmlAttribute(XmlName('r'), '$rIdx')];
+          if (ht != null) attrs.add(XmlAttribute(XmlName('ht'), ht));
+          rowEl = XmlElement(XmlName('row'), attrs, []);
+          sheetData.children.add(rowEl);
+        }
+
+        final cellRef = '${colIndexToLetters(cIdx)}$rIdx';
+        XmlElement? cellEl;
+        String? fallbackStyle;
+        for (final el in rowEl.children.whereType<XmlElement>()) {
+          if (el.name.local == 'c') {
+            final sAttr = el.getAttribute('s');
+            if (sAttr != null) fallbackStyle = sAttr;
+            if (el.getAttribute('r') == cellRef) {
+              cellEl = el;
+              break;
+            }
+          }
+        }
+
+        if (cellEl == null) {
+          final attrs = <XmlAttribute>[XmlAttribute(XmlName('r'), cellRef)];
+          if (fallbackStyle != null) {
+            attrs.add(XmlAttribute(XmlName('s'), fallbackStyle));
+          }
+          cellEl = XmlElement(XmlName('c'), attrs, []);
+          // Insert in column order
+          int insertIdx = rowEl.children.length;
+          for (int k = 0; k < rowEl.children.length; k++) {
+            final ch = rowEl.children[k];
+            if (ch is XmlElement && ch.name.local == 'c') {
+              final ref = ch.getAttribute('r') ?? '';
+              if (colLettersToIndex(ref) > cIdx) {
+                insertIdx = k;
+                break;
+              }
+            }
+          }
+          rowEl.children.insert(insertIdx, cellEl);
+        }
+
+        cellEl.children.clear();
+        if (val == null || val.toString().isEmpty) {
+          cellEl.removeAttribute('t');
+        } else if (val is num) {
+          cellEl.removeAttribute('t');
+          cellEl.children.add(
+            XmlElement(XmlName('v'), [], [XmlText(val.toString())]),
+          );
+        } else {
+          cellEl.setAttribute('t', 'inlineStr');
+          cellEl.children.add(
+            XmlElement(XmlName('is'), [], [
+              XmlElement(XmlName('t'), [], [XmlText(val.toString())]),
+            ]),
+          );
+        }
+      }
+
+      headerUpdates?.forEach((cIdx, text) {
+        setCell(1, cIdx, text);
+      });
+
+      cellUpdates.forEach((rIdx, cols) {
+        cols.forEach((cIdx, val) {
+          setCell(rIdx, cIdx, val);
+        });
+      });
+
+      final newBytes = utf8.encode(doc.toXmlString());
+      outArchive.addFile(ArchiveFile(file.name, newBytes.length, newBytes));
+    } else if (file.name == 'xl/tables/table1.xml' &&
+        (headerUpdates != null || minCols != null || minRows != null)) {
+      final xmlStr = utf8.decode(file.content as List<int>);
+      final doc = XmlDocument.parse(xmlStr);
+      final tableEl = doc.rootElement;
+
+      final curRef = tableEl.getAttribute('ref') ?? 'A1:A1';
+      final parts = curRef.split(':');
+      int curEndCol = maxCol;
+      int curEndRow = maxRow;
+      if (parts.length == 2) {
+        final c = colLettersToIndex(parts[1]);
+        final r =
+            int.tryParse(parts[1].replaceAll(RegExp(r'[^0-9]'), '')) ?? 1;
+        if (c > curEndCol) curEndCol = c;
+        if (r > curEndRow) curEndRow = r;
+      }
+      tableEl.setAttribute(
+          'ref', 'A1:${colIndexToLetters(curEndCol)}$curEndRow');
+
+      final tcEls = tableEl.findAllElements('tableColumns');
+      if (tcEls.isNotEmpty) {
+        final tcParent = tcEls.first;
+        final existingCols =
+            tcParent.children.whereType<XmlElement>().toList();
+
+        // Update names of existing columns
+        headerUpdates?.forEach((cIdx, name) {
+          if (cIdx - 1 < existingCols.length) {
+            existingCols[cIdx - 1].setAttribute('name', name);
+          }
+        });
+
+        // Add extra columns if table expanded
+        int maxId = 0;
+        for (final el in existingCols) {
+          final id = int.tryParse(el.getAttribute('id') ?? '0') ?? 0;
+          if (id > maxId) maxId = id;
+        }
+        for (int cIdx = existingCols.length + 1; cIdx <= curEndCol; cIdx++) {
+          maxId++;
+          final colName = headerUpdates?[cIdx] ?? 'عمود $cIdx';
+          tcParent.children.add(XmlElement(
+            XmlName('tableColumn'),
+            [
+              XmlAttribute(XmlName('id'), '$maxId'),
+              XmlAttribute(XmlName('name'), colName),
+            ],
+            [],
+          ));
+        }
+        tcParent.setAttribute('count', '$curEndCol');
+      }
+
+      final newBytes = utf8.encode(doc.toXmlString());
+      outArchive.addFile(ArchiveFile(file.name, newBytes.length, newBytes));
+    } else {
+      outArchive.addFile(file);
+    }
+  }
+
+  return ZipEncoder().encode(outArchive) ?? templateBytes;
+}
+
+
+void applyTemplateStyle(
+  xls.Sheet s,
+  int totalRows,
+  int totalCols,
+  List<double> colWidths,
+) {
+  s.isRTL = true;
+  final border = xls.Border(
+    borderStyle: xls.BorderStyle.Thin,
+    borderColorHex: xls.ExcelColor.fromHexString('#95B3D7'),
+  );
+
+  final headerStyle = xls.CellStyle(
+    bold: true,
+    fontSize: 20,
+    fontFamily: 'Arial',
+    horizontalAlign: xls.HorizontalAlign.Center,
+    verticalAlign: xls.VerticalAlign.Center,
+    backgroundColorHex: xls.ExcelColor.fromHexString('#4F81BD'),
+    fontColorHex: xls.ExcelColor.fromHexString('#FFFFFF'),
+    topBorder: border,
+    bottomBorder: border,
+    leftBorder: border,
+    rightBorder: border,
+  );
+
+  final oddRowStyle = xls.CellStyle(
+    bold: true,
+    fontSize: 20,
+    fontFamily: 'Arial',
+    horizontalAlign: xls.HorizontalAlign.Center,
+    verticalAlign: xls.VerticalAlign.Center,
+    backgroundColorHex: xls.ExcelColor.fromHexString('#DCE6F1'),
+    fontColorHex: xls.ExcelColor.fromHexString('#000000'),
+    topBorder: border,
+    bottomBorder: border,
+    leftBorder: border,
+    rightBorder: border,
+  );
+
+  final evenRowStyle = xls.CellStyle(
+    bold: true,
+    fontSize: 20,
+    fontFamily: 'Arial',
+    horizontalAlign: xls.HorizontalAlign.Center,
+    verticalAlign: xls.VerticalAlign.Center,
+    backgroundColorHex: xls.ExcelColor.fromHexString('#FFFFFF'),
+    fontColorHex: xls.ExcelColor.fromHexString('#000000'),
+    topBorder: border,
+    bottomBorder: border,
+    leftBorder: border,
+    rightBorder: border,
+  );
+
+  for (int c = 0; c < totalCols; c++) {
+    final w = c < colWidths.length ? colWidths[c] : 32.0;
+    s.setColumnWidth(c, w);
+  }
+
+  for (int r = 0; r < totalRows; r++) {
+    s.setRowHeight(r, r == 0 ? 36.0 : 30.0);
+    final st = r == 0 ? headerStyle : (r % 2 == 1 ? oddRowStyle : evenRowStyle);
+    for (int c = 0; c < totalCols; c++) {
+      s
+          .cell(xls.CellIndex.indexByColumnRow(columnIndex: c, rowIndex: r))
+          .cellStyle = st;
+    }
+  }
+}
+
+
 
 Future<void> showExportedFileSheet(
     BuildContext context, String filePath, String fileName) async {
@@ -441,19 +753,26 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
   }
 
   List<String> get activeJokerNames {
-    final list = employees
-        .where((e) => e.showInJokerTable)
-        .map((e) => shortName(e.name))
-        .toList();
-    if (list.isNotEmpty) return list;
+    final selected = employees.where((e) => e.showInJokerTable).toList();
+    if (selected.isNotEmpty) {
+      final basic = selected
+          .where((e) => !normalizeAr(e.unit).contains('تناوب'))
+          .map((e) => shortName(e.name))
+          .toList();
+      final rotation = selected
+          .where((e) => normalizeAr(e.unit).contains('تناوب'))
+          .map((e) => shortName(e.name))
+          .toList();
+      return [...basic, ...rotation];
+    }
     return [
       'احمد جابر',
       'محمد احمد',
       'باسم محمد',
       'باسم مصطفي',
+      'احمد وليد',
       'محمد زكريا',
       'احمد فريد',
-      'احمد وليد',
     ];
   }
 
@@ -1671,6 +1990,13 @@ class _WeeklyTabState extends State<WeeklyTab> {
       }
     }
 
+    applyTemplateStyle(
+      s,
+      7,
+      headers.length,
+      [8.0, 32.0, ...List.filled(widget.jokerNames.length, 28.0)],
+    );
+
     final endDt = weekStart.add(const Duration(days: 5));
     final dir = await getA2RDirectory();
     final fileName =
@@ -1686,87 +2012,81 @@ class _WeeklyTabState extends State<WeeklyTab> {
 
   Future<void> _exportCompanyJokersSheet() async {
     final data = _getOrBuildWeek();
-    final ex = await loadTemplateExcel('assets/joker.xlsx');
-    final s = getFirstSheet(ex);
-    s.isRTL = true;
+    final templateBytes =
+        await loadTemplateBytes('جوكر.xlsx', 'assets/joker.xlsx');
 
+    final Map<int, String> headerUpdates = {};
     for (int j = 0; j < widget.jokerNames.length; j++) {
-      s
-          .cell(xls.CellIndex.indexByColumnRow(columnIndex: j + 3, rowIndex: 0))
-          .value = xls.TextCellValue(widget.jokerNames[j]);
+      headerUpdates[j + 4] = widget.jokerNames[j];
     }
 
+    final Map<int, Map<int, dynamic>> cellUpdates = {};
     for (int d = 0; d < 6; d++) {
       final dt = weekStart.add(Duration(days: d));
-      final row = d + 1;
-      s
-          .cell(xls.CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: row))
-          .value = xls.IntCellValue(row);
-      s
-          .cell(xls.CellIndex.indexByColumnRow(columnIndex: 1, rowIndex: row))
-          .value = xls.TextCellValue(formatArabicDate(dt));
-      s
-          .cell(xls.CellIndex.indexByColumnRow(columnIndex: 2, rowIndex: row))
-          .value = xls.TextCellValue('الإسكندرية');
+      final row = d + 2; // Excel 1-based: row 1 is header, row 2..7 are days
+      final rowMap = <int, dynamic>{
+        1: d + 1,
+        2: formatArabicDate(dt),
+        3: 'الإسكندرية',
+      };
       for (int j = 0; j < widget.jokerNames.length; j++) {
         final name = widget.jokerNames[j];
-        s
-            .cell(xls.CellIndex.indexByColumnRow(
-                columnIndex: j + 3, rowIndex: row))
-            .value = xls.TextCellValue(data['$d']?[name] ?? '');
+        rowMap[j + 4] = data['$d']?[name] ?? '';
       }
+      cellUpdates[row] = rowMap;
     }
+
+    final outBytes = patchXlsxTemplateBytes(
+      templateBytes,
+      cellUpdates,
+      headerUpdates: headerUpdates,
+      minCols: widget.jokerNames.length + 3,
+      minRows: 7,
+    );
 
     final endDt = weekStart.add(const Duration(days: 5));
     final dir = await getA2RDirectory();
     final fileName =
         'جدول الزيارات للجواكر من ${weekStart.day}-${weekStart.month} الي ${endDt.day}-${endDt.month}.xlsx';
     final file = File('${dir.path}/$fileName');
-    final bytes = ex.encode();
-    if (bytes != null) {
-      await file.writeAsBytes(bytes);
-      widget.onNotify('تم حفظ شيت الشركة في مجلد A2R Team');
-      if (mounted) await showExportedFileSheet(context, file.path, fileName);
-    }
+    await file.writeAsBytes(outBytes);
+    widget.onNotify('تم حفظ شيت الشركة بنفس القالب الأصلي');
+    if (mounted) await showExportedFileSheet(context, file.path, fileName);
   }
 
   Future<void> _exportSupervisorsSheet() async {
     final list = _getOrBuildSupervisorWeek();
-    final ex = await loadTemplateExcel('assets/supervisor.xlsx');
-    final s = getFirstSheet(ex);
-    s.isRTL = true;
+    final templateBytes =
+        await loadTemplateBytes('مشرف.xlsx', 'assets/supervisor.xlsx');
 
+    final Map<int, Map<int, dynamic>> cellUpdates = {};
     for (int d = 0; d < list.length; d++) {
       final dt = weekStart.add(Duration(days: d));
-      final row = d + 1;
-      s
-          .cell(xls.CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: row))
-          .value = xls.IntCellValue(row);
-      s
-          .cell(xls.CellIndex.indexByColumnRow(columnIndex: 1, rowIndex: row))
-          .value = xls.TextCellValue(formatArabicDate(dt));
-      s
-          .cell(xls.CellIndex.indexByColumnRow(columnIndex: 2, rowIndex: row))
-          .value = xls.TextCellValue(shortName(list[d].supervisorName));
-      s
-          .cell(xls.CellIndex.indexByColumnRow(columnIndex: 3, rowIndex: row))
-          .value = xls.TextCellValue(list[d].unit);
-      s
-          .cell(xls.CellIndex.indexByColumnRow(columnIndex: 4, rowIndex: row))
-          .value = xls.TextCellValue(list[d].gov);
+      final row = d + 2;
+      cellUpdates[row] = {
+        1: d + 1,
+        2: formatArabicDate(dt),
+        3: shortName(list[d].supervisorName),
+        4: list[d].unit,
+        5: list[d].gov,
+      };
     }
+
+    final outBytes = patchXlsxTemplateBytes(
+      templateBytes,
+      cellUpdates,
+      minCols: 5,
+      minRows: list.length + 1,
+    );
 
     final endDt = weekStart.add(const Duration(days: 5));
     final dir = await getA2RDirectory();
     final fileName =
         'جدول الزيارات للمشرفين من ${weekStart.day}-${weekStart.month} الي ${endDt.day}-${endDt.month}.xlsx';
     final file = File('${dir.path}/$fileName');
-    final bytes = ex.encode();
-    if (bytes != null) {
-      await file.writeAsBytes(bytes);
-      widget.onNotify('تم حفظ شيت المشرفين في مجلد A2R Team');
-      if (mounted) await showExportedFileSheet(context, file.path, fileName);
-    }
+    await file.writeAsBytes(outBytes);
+    widget.onNotify('تم حفظ شيت المشرفين بنفس القالب الأصلي');
+    if (mounted) await showExportedFileSheet(context, file.path, fileName);
   }
 
   void _editSupervisorDay(int dayIndex, List<SupervisorMove> list) {
@@ -2407,10 +2727,10 @@ class _MonthlyTabState extends State<MonthlyTab> {
 
   Future<void> _exportManPower() async {
     final recs = _filteredRecords();
-    final ex = await loadTemplateExcel('assets/manpower.xlsx');
-    final s = getFirstSheet(ex);
-    s.isRTL = true;
+    final templateBytes =
+        await loadTemplateBytes('ManPower.xlsx', 'assets/manpower.xlsx');
 
+    final Map<int, Map<int, dynamic>> cellUpdates = {};
     for (int i = 0; i < widget.employees.length; i++) {
       final emp = widget.employees[i];
       final empRecs = recs.where((r) => r.employeeId == emp.id).toList();
@@ -2427,38 +2747,37 @@ class _MonthlyTabState extends State<MonthlyTab> {
       String notes =
           empRecs.map((r) => r.notes).where((e) => e.isNotEmpty).join(' / ');
 
-      final row = i + 1;
-      final vals = [
-        xls.IntCellValue(row),
-        xls.TextCellValue(emp.name), // الاسم الكامل في شيت الـ ManPower
-        xls.TextCellValue(emp.unit),
-        xls.TextCellValue(emp.gov),
-        xls.IntCellValue(annual),
-        xls.IntCellValue(casual),
-        xls.IntCellValue(absent),
-        xls.IntCellValue(sick),
-        xls.IntCellValue(late),
-        xls.IntCellValue(0),
-        xls.IntCellValue(adminPen),
-        xls.TextCellValue(reasons),
-        xls.TextCellValue(notes),
-      ];
-      for (int c = 0; c < vals.length; c++) {
-        s
-            .cell(xls.CellIndex.indexByColumnRow(columnIndex: c, rowIndex: row))
-            .value = vals[c];
-      }
+      final row = i + 2;
+      cellUpdates[row] = {
+        1: i + 1,
+        2: emp.name,
+        3: emp.unit,
+        4: emp.gov,
+        5: annual,
+        6: casual,
+        7: absent,
+        8: sick,
+        9: late,
+        10: 0,
+        11: adminPen,
+        12: reasons,
+        13: notes,
+      };
     }
+
+    final outBytes = patchXlsxTemplateBytes(
+      templateBytes,
+      cellUpdates,
+      minCols: 13,
+      minRows: widget.employees.length + 1,
+    );
 
     final dir = await getA2RDirectory();
     final fileName = 'ManPower_${fromDate.year}_${fromDate.month}.xlsx';
     final file = File('${dir.path}/$fileName');
-    final bytes = ex.encode();
-    if (bytes != null) {
-      await file.writeAsBytes(bytes);
-      widget.onNotify('تم حفظ $fileName في مجلد A2R Team');
-      if (mounted) await showExportedFileSheet(context, file.path, fileName);
-    }
+    await file.writeAsBytes(outBytes);
+    widget.onNotify('تم حفظ $fileName بنفس القالب الأصلي');
+    if (mounted) await showExportedFileSheet(context, file.path, fileName);
   }
 
   @override
