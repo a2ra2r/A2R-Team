@@ -7,6 +7,7 @@ import 'package:excel/excel.dart' as xls;
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:open_filex/open_filex.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -62,6 +63,8 @@ class Employee {
   String role; // أساسي | جوكر | مشرف
   String gov;
   bool showInJokerTable;
+  int annualBalance;
+  int casualBalance;
 
   Employee({
     required this.id,
@@ -70,6 +73,8 @@ class Employee {
     required this.role,
     this.gov = 'الإسكندرية',
     this.showInJokerTable = false,
+    this.annualBalance = 15,
+    this.casualBalance = 6,
   });
 
   Map<String, dynamic> toJson() => {
@@ -79,6 +84,8 @@ class Employee {
         'role': role,
         'gov': gov,
         'showInJokerTable': showInJokerTable,
+        'annualBalance': annualBalance,
+        'casualBalance': casualBalance,
       };
 
   factory Employee.fromJson(Map<String, dynamic> j) => Employee(
@@ -88,6 +95,12 @@ class Employee {
         role: j['role'] ?? 'أساسي',
         gov: j['gov'] ?? 'الإسكندرية',
         showInJokerTable: j['showInJokerTable'] ?? (j['role'] == 'جوكر'),
+        annualBalance: (j['annualBalance'] is int)
+            ? j['annualBalance']
+            : int.tryParse('${j['annualBalance'] ?? 15}') ?? 15,
+        casualBalance: (j['casualBalance'] is int)
+            ? j['casualBalance']
+            : int.tryParse('${j['casualBalance'] ?? 6}') ?? 6,
       );
 }
 
@@ -215,6 +228,20 @@ const List<String> teamUnitNames = [
   'الإسكندرية',
 ];
 
+// القوة التشغيلية المطلوبة لكل وحدة
+const Map<String, int> unitRequiredHeadcount = {
+  'المنتزه': 3,
+  'أبيس': 3,
+  'برج العرب': 3,
+  'محرم بك': 2,
+  'العجمي': 2,
+  'مجمع خدمات مصر': 1,
+  'القباري': 1,
+  'مصطفى كامل': 1,
+  'مديرية الأمن': 1,
+  'منفذ ميناء إسكندرية': 1,
+};
+
 // وحدات فرد واحد (أولوية قصوى للتغطية)
 const List<String> singleStaffUnits = [
   'مجمع خدمات مصر',
@@ -251,7 +278,6 @@ String shortName(String fullName) {
   return '${parts[0]} ${parts[1]}';
 }
 
-
 String formatDateIso(DateTime d) =>
     '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
@@ -264,6 +290,15 @@ DateTime getNearestSaturday(DateTime d) {
   int diff = (d.weekday == DateTime.saturday) ? 0 : (d.weekday % 7) + 1;
   if (d.weekday == DateTime.sunday) diff = 1;
   return DateTime(d.year, d.month, d.day).subtract(Duration(days: diff));
+}
+
+int usedLeaveInYear(
+    Employee emp, List<DailyRecord> records, String type, int year) {
+  return records.where((r) {
+    if (r.employeeId != emp.id || r.type != type) return false;
+    final dt = DateTime.tryParse(r.date);
+    return dt != null && dt.year == year;
+  }).length;
 }
 
 Future<Directory> getA2RDirectory() async {
@@ -299,6 +334,86 @@ Future<xls.Excel> loadTemplateExcel(String assetPath) async {
 xls.Sheet getFirstSheet(xls.Excel ex) {
   final name = ex.getDefaultSheet() ?? ex.tables.keys.first;
   return ex[name];
+}
+
+
+Future<void> showExportedFileSheet(
+    BuildContext context, String filePath, String fileName) async {
+  if (!context.mounted) return;
+  await showModalBottomSheet(
+    context: context,
+    backgroundColor: const Color(0xFF1E293B),
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+    ),
+    builder: (ctx) => Padding(
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.description_rounded,
+                  color: Color(0xFF22C55E), size: 28),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'تم حفظ الشيت بنجاح',
+                      style:
+                          TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    ),
+                    Text(
+                      fileName,
+                      style:
+                          const TextStyle(fontSize: 12, color: Colors.white60),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF22C55E),
+              foregroundColor: Colors.black,
+              padding: const EdgeInsets.symmetric(vertical: 14),
+            ),
+            onPressed: () async {
+              Navigator.pop(ctx);
+              await OpenFilex.open(
+                filePath,
+                type:
+                    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+              );
+            },
+            icon: const Icon(Icons.open_in_new_rounded),
+            label: const Text(
+              'فتح الشيت (فتح باستخدام)',
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+            ),
+          ),
+          const SizedBox(height: 10),
+          FilledButton.tonalIcon(
+            style: FilledButton.styleFrom(
+              padding: const EdgeInsets.symmetric(vertical: 14),
+            ),
+            onPressed: () async {
+              Navigator.pop(ctx);
+              await Share.shareXFiles([XFile(filePath)], text: fileName);
+            },
+            icon: const Icon(Icons.share_rounded),
+            label: const Text('إرسال / مشاركة الشيت'),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 // ==================== MAIN SCREEN ====================
@@ -533,15 +648,40 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
       DailyTab(
         employees: employees,
         records: records,
+        rotationSwapped: rotationSwapped,
         onAdd: (r) async {
           setState(() => records.insert(0, r));
           await _saveAll();
+          final empMatch =
+              employees.where((e) => e.id == r.employeeId).toList();
+          if (empMatch.isNotEmpty) {
+            final emp = empMatch.first;
+            final yr = DateTime.tryParse(r.date)?.year ?? DateTime.now().year;
+            if (r.type == 'اعتيادي') {
+              final used = usedLeaveInYear(emp, records, 'اعتيادي', yr);
+              if (used > emp.annualBalance) {
+                _snack(
+                    'تنبيه: ${shortName(emp.name)} تجاوز رصيد الاعتيادي ($used/${emp.annualBalance})',
+                    isError: true);
+                return;
+              }
+            } else if (r.type == 'عارضة') {
+              final used = usedLeaveInYear(emp, records, 'عارضة', yr);
+              if (used > emp.casualBalance) {
+                _snack(
+                    'تنبيه: ${shortName(emp.name)} تجاوز رصيد العارضة ($used/${emp.casualBalance})',
+                    isError: true);
+                return;
+              }
+            }
+          }
           _snack('تم تسجيل ${r.type} لـ ${shortName(r.employeeName)}');
         },
         onDelete: (id) async {
           setState(() => records.removeWhere((e) => e.id == id));
           await _saveAll();
         },
+        onNotify: _snack,
       ),
       WeeklyTab(
         employees: employees,
@@ -623,15 +763,19 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
 class DailyTab extends StatefulWidget {
   final List<Employee> employees;
   final List<DailyRecord> records;
+  final bool rotationSwapped;
   final Future<void> Function(DailyRecord) onAdd;
   final Future<void> Function(String) onDelete;
+  final void Function(String, {bool isError}) onNotify;
 
   const DailyTab({
     super.key,
     required this.employees,
     required this.records,
+    required this.rotationSwapped,
     required this.onAdd,
     required this.onDelete,
+    required this.onNotify,
   });
 
   @override
@@ -640,6 +784,74 @@ class DailyTab extends StatefulWidget {
 
 class _DailyTabState extends State<DailyTab> {
   DateTime selectedDate = DateTime.now();
+
+  Map<String, int> _computePresentHeadcount(List<DailyRecord> dayRecords) {
+    final Map<String, int> counts = {
+      for (final u in unitRequiredHeadcount.keys) u: 0
+    };
+    final isLeave = (String t) =>
+        t == 'اعتيادي' || t == 'عارضة' || t == 'مرضي' || t == 'غياب';
+    final onLeaveIds = dayRecords
+        .where((r) => isLeave(r.type))
+        .map((r) => r.employeeId)
+        .toSet();
+    final isSat = selectedDate.weekday == DateTime.saturday;
+
+    for (final emp in widget.employees) {
+      if (emp.role == 'مشرف') continue;
+      if (onLeaveIds.contains(emp.id)) continue;
+
+      final uNorm = normalizeAr(emp.unit);
+      if (uNorm.contains('تغطيات') || uNorm.contains('الاسكندريه')) continue;
+
+      // موظفي التناوب
+      if (uNorm.contains('تناوب')) {
+        final nameNorm = normalizeAr(shortName(emp.name));
+        if (nameNorm == normalizeAr('محمد زكريا')) {
+          final target = widget.rotationSwapped ? 'برج العرب' : 'أبيس';
+          counts[target] = (counts[target] ?? 0) + 1;
+        } else if (nameNorm == normalizeAr('احمد فريد')) {
+          final target = widget.rotationSwapped ? 'أبيس' : 'برج العرب';
+          counts[target] = (counts[target] ?? 0) + 1;
+        } else if (uNorm.contains('محرم')) {
+          counts['محرم بك'] = (counts['محرم بك'] ?? 0) + 1;
+        } else {
+          counts['أبيس'] = (counts['أبيس'] ?? 0) + 1;
+        }
+        continue;
+      }
+
+      // قاعدة السبت: خدمات مصر -> أبيس (+1)
+      if (isSat && uNorm.contains('خدمات مصر')) {
+        counts['أبيس'] = (counts['أبيس'] ?? 0) + 1;
+        continue;
+      }
+
+      for (final unitKey in counts.keys) {
+        if (uNorm == normalizeAr(unitKey) ||
+            uNorm.contains(normalizeAr(unitKey))) {
+          counts[unitKey] = (counts[unitKey] ?? 0) + 1;
+          break;
+        }
+      }
+    }
+
+    // إضافة التغطيات المسجلة اليوم
+    for (final r in dayRecords) {
+      if (r.coveredBy.isNotEmpty) {
+        final rUnitNorm = normalizeAr(r.unit);
+        for (final unitKey in counts.keys) {
+          if (rUnitNorm == normalizeAr(unitKey) ||
+              rUnitNorm.contains(normalizeAr(unitKey))) {
+            counts[unitKey] = (counts[unitKey] ?? 0) + 1;
+            break;
+          }
+        }
+      }
+    }
+
+    return counts;
+  }
 
   List<String> _detectDailyConflicts(List<DailyRecord> dayRecords) {
     final List<String> alerts = [];
@@ -652,7 +864,6 @@ class _DailyTabState extends State<DailyTab> {
     for (final r in dayRecords) {
       if (isLeave(r.type)) {
         onLeaveNames.add(normalizeAr(shortName(r.employeeName)));
-        // فحص وحدات الفرد الواحد
         final isSingle = singleStaffUnits
             .any((u) => normalizeAr(r.unit).contains(normalizeAr(u)));
         final isSatKhadamat = selectedDate.weekday == DateTime.saturday &&
@@ -679,6 +890,33 @@ class _DailyTabState extends State<DailyTab> {
     });
 
     return alerts;
+  }
+
+  Future<void> _copyDailyWhatsApp(List<DailyRecord> dayRecords) async {
+    final sb = StringBuffer();
+    sb.writeln(
+        '📅 *تقرير التمام اليومي — ${weekdayName(selectedDate)} ${formatArabicDate(selectedDate)}*');
+    sb.writeln('━━━━━━━━━━━━━━━━');
+    if (selectedDate.weekday == DateTime.saturday) {
+      sb.writeln('ℹ️ *ملاحظة السبت:* خدمات مصر إجازة رسمية (أحمد سعيد في أبيس)');
+    }
+    if (dayRecords.isEmpty) {
+      sb.writeln('✅ *التمام مكتمل — لا توجد إجازات أو غيابات اليوم*');
+    } else {
+      sb.writeln('📋 *الإجازات والحالات (${dayRecords.length}):*');
+      for (final r in dayRecords) {
+        final cov = r.coveredBy.isNotEmpty
+            ? ' ← تغطية: *${shortName(r.coveredBy)}*'
+            : '';
+        final note = r.notes.isNotEmpty ? ' (${r.notes})' : '';
+        sb.writeln(
+            '🔹 *${shortName(r.employeeName)}* (${r.unit}) — ${r.type}$cov$note');
+      }
+    }
+    sb.writeln('━━━━━━━━━━━━━━━━');
+    sb.writeln('⚡ *A2R Team*');
+    await Clipboard.setData(ClipboardData(text: sb.toString()));
+    widget.onNotify('تم نسخ ملخص اليوم للواتساب 📋');
   }
 
   void _openAddDialog() {
@@ -710,111 +948,146 @@ class _DailyTabState extends State<DailyTab> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => Padding(
-          padding: EdgeInsets.only(
-            right: 20,
-            left: 20,
-            top: 20,
-            bottom: MediaQuery.of(ctx).viewInsets.bottom + 24,
-          ),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'تسجيل حالة - ${formatArabicDate(selectedDate)}',
-                  style: const TextStyle(
-                      fontSize: 18, fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 16),
-                DropdownButtonFormField<Employee>(
-                  value: selectedEmp,
-                  decoration: const InputDecoration(
-                    labelText: 'الموظف',
-                    border: OutlineInputBorder(),
-                  ),
-                  items: widget.employees
-                      .map((e) => DropdownMenuItem(
-                            value: e,
-                            child: Text('${shortName(e.name)} (${e.unit})'),
-                          ))
-                      .toList(),
-                  onChanged: (v) {
-                    if (v != null) setModal(() => selectedEmp = v);
-                  },
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: types.map((t) {
-                    final active = selectedType == t;
-                    return ChoiceChip(
-                      label: Text(t),
-                      selected: active,
-                      selectedColor: const Color(0xFF22C55E),
-                      onSelected: (_) => setModal(() => selectedType = t),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 12),
-                if (jokers.isNotEmpty)
-                  DropdownButtonFormField<String>(
-                    value: coveredBy.isEmpty ? null : coveredBy,
-                    decoration: const InputDecoration(
-                      labelText: 'تغطية بواسطة (اختياري)',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: [
-                      const DropdownMenuItem(
-                          value: '', child: Text('بدون تغطية')),
-                      ...jokers.map(
-                          (j) => DropdownMenuItem(value: j, child: Text(j))),
-                    ],
-                    onChanged: (v) => setModal(() => coveredBy = v ?? ''),
-                  ),
-                const SizedBox(height: 12),
-                if (selectedType == 'جزاء إداري' || selectedType == 'تأخير')
-                  TextField(
-                    controller: reasonCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'سبب الجزاء / تفاصيل التأخير',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: notesCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'ملاحظات إضافية',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                FilledButton.icon(
-                  onPressed: () async {
-                    final rec = DailyRecord(
-                      id: DateTime.now().millisecondsSinceEpoch.toString(),
-                      date: formatDateIso(selectedDate),
-                      employeeId: selectedEmp.id,
-                      employeeName: shortName(selectedEmp.name),
-                      unit: selectedEmp.unit,
-                      type: selectedType,
-                      penaltyReason: reasonCtrl.text.trim(),
-                      notes: notesCtrl.text.trim(),
-                      coveredBy: coveredBy,
-                    );
-                    Navigator.pop(ctx);
-                    await widget.onAdd(rec);
-                  },
-                  icon: const Icon(Icons.check_rounded),
-                  label: const Text('حفظ التسجيل'),
-                ),
-              ],
+        builder: (ctx, setModal) {
+          final yr = selectedDate.year;
+          final usedAnnual =
+              usedLeaveInYear(selectedEmp, widget.records, 'اعتيادي', yr);
+          final usedCasual =
+              usedLeaveInYear(selectedEmp, widget.records, 'عارضة', yr);
+          final remAnnual = selectedEmp.annualBalance - usedAnnual;
+          final remCasual = selectedEmp.casualBalance - usedCasual;
+          final lowWarning = (selectedType == 'اعتيادي' && remAnnual <= 0) ||
+              (selectedType == 'عارضة' && remCasual <= 0);
+
+          return Padding(
+            padding: EdgeInsets.only(
+              right: 20,
+              left: 20,
+              top: 20,
+              bottom: MediaQuery.of(ctx).viewInsets.bottom + 24,
             ),
-          ),
-        ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'تسجيل حالة - ${formatArabicDate(selectedDate)}',
+                    style: const TextStyle(
+                        fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 16),
+                  DropdownButtonFormField<Employee>(
+                    value: selectedEmp,
+                    decoration: const InputDecoration(
+                      labelText: 'الموظف',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: widget.employees
+                        .map((e) => DropdownMenuItem(
+                              value: e,
+                              child: Text('${shortName(e.name)} (${e.unit})'),
+                            ))
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) setModal(() => selectedEmp = v);
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: lowWarning
+                          ? Colors.redAccent.withOpacity(0.18)
+                          : Colors.white.withOpacity(0.05),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                          color:
+                              lowWarning ? Colors.redAccent : Colors.white12),
+                    ),
+                    child: Text(
+                      'رصيد $yr المتبقي: اعتيادي ($remAnnual / ${selectedEmp.annualBalance}) • عارضة ($remCasual / ${selectedEmp.casualBalance})${lowWarning ? '\n⚠️ تنبيه: الرصيد منتهي!' : ''}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: lowWarning ? Colors.redAccent : Colors.white70,
+                        fontWeight:
+                            lowWarning ? FontWeight.bold : FontWeight.normal,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: types.map((t) {
+                      final active = selectedType == t;
+                      return ChoiceChip(
+                        label: Text(t),
+                        selected: active,
+                        selectedColor: const Color(0xFF22C55E),
+                        onSelected: (_) => setModal(() => selectedType = t),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 12),
+                  if (jokers.isNotEmpty)
+                    DropdownButtonFormField<String>(
+                      value: coveredBy.isEmpty ? null : coveredBy,
+                      decoration: const InputDecoration(
+                        labelText: 'تغطية بواسطة (اختياري)',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: [
+                        const DropdownMenuItem(
+                            value: '', child: Text('بدون تغطية')),
+                        ...jokers.map(
+                            (j) => DropdownMenuItem(value: j, child: Text(j))),
+                      ],
+                      onChanged: (v) => setModal(() => coveredBy = v ?? ''),
+                    ),
+                  const SizedBox(height: 12),
+                  if (selectedType == 'جزاء إداري' || selectedType == 'تأخير')
+                    TextField(
+                      controller: reasonCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'سبب الجزاء / تفاصيل التأخير',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: notesCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'ملاحظات إضافية',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  FilledButton.icon(
+                    onPressed: () async {
+                      final rec = DailyRecord(
+                        id: DateTime.now().millisecondsSinceEpoch.toString(),
+                        date: formatDateIso(selectedDate),
+                        employeeId: selectedEmp.id,
+                        employeeName: shortName(selectedEmp.name),
+                        unit: selectedEmp.unit,
+                        type: selectedType,
+                        penaltyReason: reasonCtrl.text.trim(),
+                        notes: notesCtrl.text.trim(),
+                        coveredBy: coveredBy,
+                      );
+                      Navigator.pop(ctx);
+                      await widget.onAdd(rec);
+                    },
+                    icon: const Icon(Icons.check_rounded),
+                    label: const Text('حفظ التسجيل'),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -824,9 +1097,20 @@ class _DailyTabState extends State<DailyTab> {
     final iso = formatDateIso(selectedDate);
     final dayRecords = widget.records.where((r) => r.date == iso).toList();
     final conflicts = _detectDailyConflicts(dayRecords);
+    final headcount = _computePresentHeadcount(dayRecords);
+    final isSat = selectedDate.weekday == DateTime.saturday;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('A2R Team • اليومية')),
+      appBar: AppBar(
+        title: const Text('A2R Team • اليومية'),
+        actions: [
+          IconButton(
+            tooltip: 'نسخ ملخص واتساب',
+            icon: const Icon(Icons.copy_rounded, color: Color(0xFF22C55E)),
+            onPressed: () => _copyDailyWhatsApp(dayRecords),
+          ),
+        ],
+      ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _openAddDialog,
         backgroundColor: const Color(0xFF22C55E),
@@ -838,8 +1122,8 @@ class _DailyTabState extends State<DailyTab> {
       body: Column(
         children: [
           Container(
-            margin: const EdgeInsets.all(16),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            margin: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             decoration: BoxDecoration(
               gradient: const LinearGradient(
                 colors: [Color(0xFF1E293B), Color(0xFF0F172A)],
@@ -882,10 +1166,66 @@ class _DailyTabState extends State<DailyTab> {
               ],
             ),
           ),
-          if (selectedDate.weekday == DateTime.saturday)
+          // لوحة قوة الوحدات اليومية (Headcount Dashboard)
+          SizedBox(
+            height: 54,
+            child: ListView.separated(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              scrollDirection: Axis.horizontal,
+              itemCount: unitRequiredHeadcount.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (_, i) {
+                final unit = unitRequiredHeadcount.keys.elementAt(i);
+                final req = (isSat && unit == 'مجمع خدمات مصر')
+                    ? 0
+                    : unitRequiredHeadcount[unit]!;
+                final present = headcount[unit] ?? 0;
+                final isOff = isSat && unit == 'مجمع خدمات مصر';
+                final isOk = present >= req;
+                final bg = isOff
+                    ? const Color(0xFF38BDF8).withOpacity(0.15)
+                    : isOk
+                        ? const Color(0xFF22C55E).withOpacity(0.15)
+                        : Colors.redAccent.withOpacity(0.18);
+                final fg = isOff
+                    ? const Color(0xFF38BDF8)
+                    : isOk
+                        ? const Color(0xFF22C55E)
+                        : Colors.redAccent;
+                return Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: bg,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: fg.withOpacity(0.5)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        unit,
+                        style: const TextStyle(
+                            fontSize: 12, fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        isOff ? 'إجازة' : '$present/$req',
+                        style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: fg),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+          if (isSat)
             Container(
               margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
                 color: const Color(0xFF38BDF8).withOpacity(0.15),
                 borderRadius: BorderRadius.circular(12),
@@ -893,12 +1233,12 @@ class _DailyTabState extends State<DailyTab> {
               ),
               child: const Row(
                 children: [
-                  Icon(Icons.info_outline, color: Color(0xFF38BDF8)),
+                  Icon(Icons.info_outline, color: Color(0xFF38BDF8), size: 18),
                   SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       'قاعدة السبت: مجمع خدمات مصر إجازة رسمية، وأحمد سعيد متواجد في أبيس (+1).',
-                      style: TextStyle(fontSize: 13),
+                      style: TextStyle(fontSize: 12),
                     ),
                   ),
                 ],
@@ -906,8 +1246,8 @@ class _DailyTabState extends State<DailyTab> {
             ),
           if (conflicts.isNotEmpty)
             Container(
-              margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-              padding: const EdgeInsets.all(12),
+              margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
                 color: Colors.redAccent.withOpacity(0.15),
                 borderRadius: BorderRadius.circular(12),
@@ -1011,6 +1351,7 @@ class WeeklyTab extends StatefulWidget {
 class _WeeklyTabState extends State<WeeklyTab> {
   late DateTime weekStart;
   bool showSupervisorSection = false;
+  int _supSmartSeed = 0;
 
   @override
   void initState() {
@@ -1032,7 +1373,6 @@ class _WeeklyTabState extends State<WeeklyTab> {
         widget.weeklySupervisors[weekKey]!.length == 6) {
       return widget.weeklySupervisors[weekKey]!;
     }
-    // الافتراضي: 3 أيام أبيس (السبت، الإثنين، الأربعاء) و3 أيام وحدات أخرى
     final defaultUnits = [
       'أبيس',
       'محرم بك',
@@ -1051,10 +1391,80 @@ class _WeeklyTabState extends State<WeeklyTab> {
     );
   }
 
+  // توزيع ذكي تلقائي لخط سير المشرف حسب كل القواعد
+  Future<void> _autoDistributeSupervisorWeek() async {
+    final currentMonth = weekStart.month;
+    final currentYear = weekStart.year;
+
+    // هل منفذ ميناء إسكندرية اتزار هذا الشهر في أسابيع أخرى؟
+    bool portVisitedThisMonth = false;
+    final prevWeekKey =
+        formatDateIso(weekStart.subtract(const Duration(days: 7)));
+    final prevUnits = <String>{};
+
+    widget.weeklySupervisors.forEach((wk, list) {
+      if (wk == weekKey) return;
+      for (final m in list) {
+        final dt = DateTime.tryParse(m.date);
+        if (dt != null &&
+            dt.month == currentMonth &&
+            dt.year == currentYear &&
+            normalizeAr(m.unit).contains('منفذ')) {
+          portVisitedThisMonth = true;
+        }
+        if (wk == prevWeekKey) {
+          prevUnits.add(normalizeAr(m.unit));
+        }
+      }
+    });
+
+    // نختار وحدة واحدة فقط من الوحدات المتعارضة (بالتناوب مع تجنب وحدة الأسبوع اللي فات)
+    final exclusiveCandidates = mutuallyExclusiveSupervisorUnits
+        .where((u) => !prevUnits.contains(normalizeAr(u)))
+        .toList();
+    final chosenExclusive = exclusiveCandidates.isNotEmpty
+        ? exclusiveCandidates[_supSmartSeed % exclusiveCandidates.length]
+        : mutuallyExclusiveSupervisorUnits[
+            _supSmartSeed % mutuallyExclusiveSupervisorUnits.length];
+
+    // الوحدات المرنة المتاحة للـ 2 يوم التانيين
+    final flexPool = <String>['محرم بك', 'مجمع خدمات مصر', 'مصطفى كامل'];
+    if (!portVisitedThisMonth && (_supSmartSeed % 2 == 1)) {
+      flexPool.insert(0, 'منفذ ميناء إسكندرية');
+    }
+
+    final u1 = flexPool[_supSmartSeed % flexPool.length];
+    final u2 = flexPool[(_supSmartSeed + 1) % flexPool.length];
+    _supSmartSeed++;
+
+    // 3 أيام أبيس (السبت، الإثنين، الأربعاء) + 3 وحدات (الأحد، الثلاثاء، الخميس)
+    // خدمات مصر أبداً مش يوم السبت لأن السبت دايماً أبيس
+    final weekUnits = [
+      'أبيس', // السبت
+      chosenExclusive, // الأحد
+      'أبيس', // الإثنين
+      u1, // الثلاثاء
+      'أبيس', // الأربعاء
+      u2, // الخميس
+    ];
+
+    final generated = List.generate(
+      6,
+      (d) => SupervisorMove(
+        date: formatDateIso(weekStart.add(Duration(days: d))),
+        supervisorName: widget.supervisorName,
+        unit: weekUnits[d],
+        gov: 'الإسكندرية',
+      ),
+    );
+
+    await widget.onUpdateSupervisors(weekKey, generated);
+    widget.onNotify('تم توزيع خط سير المشرف ذكياً حسب القواعد ✨');
+  }
+
   List<String> _checkSupervisorRules(List<SupervisorMove> list) {
     final List<String> warnings = [];
 
-    // 1. قاعدة 3 أيام في أبيس
     final abisCount =
         list.where((m) => normalizeAr(m.unit) == normalizeAr('أبيس')).length;
     if (abisCount != 3) {
@@ -1062,7 +1472,6 @@ class _WeeklyTabState extends State<WeeklyTab> {
           'قاعدة المشرف: المفروض 3 أيام في أبيس (الحالي: $abisCount أيام)');
     }
 
-    // 2. قاعدة الوحدات التي لا تجتمع في نفس الأسبوع (برج العرب، العجمي، القباري، مديرية الأمن، المنتزه)
     final foundExclusive = <String>{};
     for (final m in list) {
       for (final ex in mutuallyExclusiveSupervisorUnits) {
@@ -1076,14 +1485,12 @@ class _WeeklyTabState extends State<WeeklyTab> {
           'تعارض وحدات في نفس الأسبوع: (${foundExclusive.join(' + ')}) — لا يُفضل جمعهم في أسبوع واحد');
     }
 
-    // 3. قاعدة منفذ ميناء إسكندرية مرة واحدة في الشهر
     int portCountMonth = 0;
     final currentMonth = weekStart.month;
     final currentYear = weekStart.year;
 
-    // احسب من كل الأسابيع المحفوظة + الأسبوع الحالي
-    final allWeeks = Map<String, List<SupervisorMove>>.from(
-        widget.weeklySupervisors);
+    final allWeeks =
+        Map<String, List<SupervisorMove>>.from(widget.weeklySupervisors);
     allWeeks[weekKey] = list;
     for (final wkList in allWeeks.values) {
       for (final m in wkList) {
@@ -1104,6 +1511,46 @@ class _WeeklyTabState extends State<WeeklyTab> {
     return warnings;
   }
 
+  Future<void> _copyWeeklyWhatsApp() async {
+    final endDt = weekStart.add(const Duration(days: 5));
+    final sb = StringBuffer();
+    if (!showSupervisorSection) {
+      final data = _getOrBuildWeek();
+      sb.writeln(
+          '🗓️ *جدول توزيع الجواكر الأسبوعي*\nمن ${formatArabicDate(weekStart)} إلى ${formatArabicDate(endDt)}');
+      sb.writeln('━━━━━━━━━━━━━━━━');
+      for (int d = 0; d < 6; d++) {
+        final dt = weekStart.add(Duration(days: d));
+        final dayMap = data['$d'] ?? {};
+        sb.writeln('\n📌 *${weekdayName(dt)} (${formatArabicDate(dt)}):*');
+        for (final name in widget.jokerNames) {
+          final val = dayMap[name] ?? '';
+          if (val.isNotEmpty) {
+            final icon = val == 'إجازة'
+                ? '🔴'
+                : val.contains('تغطية')
+                    ? '🟡'
+                    : '🟢';
+            sb.writeln('$icon $name: *$val*');
+          }
+        }
+      }
+    } else {
+      final list = _getOrBuildSupervisorWeek();
+      sb.writeln(
+          '🧭 *خط سير المشرف (${widget.supervisorName})*\nمن ${formatArabicDate(weekStart)} إلى ${formatArabicDate(endDt)}');
+      sb.writeln('━━━━━━━━━━━━━━━━');
+      for (int d = 0; d < list.length; d++) {
+        final dt = weekStart.add(Duration(days: d));
+        sb.writeln(
+            '🔹 *${weekdayName(dt)} (${dt.day}/${dt.month}):* ${list[d].unit}');
+      }
+    }
+    sb.writeln('\n━━━━━━━━━━━━━━━━\n⚡ *A2R Team*');
+    await Clipboard.setData(ClipboardData(text: sb.toString()));
+    widget.onNotify('تم نسخ الجدول الأسبوعي للواتساب 📋');
+  }
+
   Map<String, Map<String, String>> _generateSmartWeek() {
     final Map<String, Map<String, String>> data = {};
     final zakariaUnit = widget.rotationSwapped ? 'برج العرب' : 'أبيس';
@@ -1116,15 +1563,17 @@ class _WeeklyTabState extends State<WeeklyTab> {
 
       String statusFor(String name, String defaultUnit) {
         final found = dayRecs.where((r) =>
-            normalizeAr(shortName(r.employeeName)) == normalizeAr(shortName(name)) &&
+            normalizeAr(shortName(r.employeeName)) ==
+                normalizeAr(shortName(name)) &&
             (r.type == 'اعتيادي' ||
                 r.type == 'عارضة' ||
                 r.type == 'مرضي' ||
                 r.type == 'غياب'));
         if (found.isNotEmpty) return 'إجازة';
 
-        final cov = dayRecs
-            .where((r) => normalizeAr(shortName(r.coveredBy)) == normalizeAr(shortName(name)));
+        final cov = dayRecs.where((r) =>
+            normalizeAr(shortName(r.coveredBy)) ==
+            normalizeAr(shortName(name)));
         if (cov.isNotEmpty) return '${cov.first.unit} (تغطية)';
 
         return defaultUnit;
@@ -1231,7 +1680,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
     if (bytes != null) {
       await file.writeAsBytes(bytes);
       widget.onNotify('تم حفظ $fileName في مجلد A2R Team');
-      await Share.shareXFiles([XFile(file.path)], text: fileName);
+      if (mounted) await showExportedFileSheet(context, file.path, fileName);
     }
   }
 
@@ -1277,7 +1726,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
     if (bytes != null) {
       await file.writeAsBytes(bytes);
       widget.onNotify('تم حفظ شيت الشركة في مجلد A2R Team');
-      await Share.shareXFiles([XFile(file.path)], text: fileName);
+      if (mounted) await showExportedFileSheet(context, file.path, fileName);
     }
   }
 
@@ -1316,7 +1765,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
     if (bytes != null) {
       await file.writeAsBytes(bytes);
       widget.onNotify('تم حفظ شيت المشرفين في مجلد A2R Team');
-      await Share.shareXFiles([XFile(file.path)], text: fileName);
+      if (mounted) await showExportedFileSheet(context, file.path, fileName);
     }
   }
 
@@ -1522,7 +1971,16 @@ class _WeeklyTabState extends State<WeeklyTab> {
     final endDt = weekStart.add(const Duration(days: 5));
 
     return Scaffold(
-      appBar: AppBar(title: const Text('جداول الخميس الأسبوعية')),
+      appBar: AppBar(
+        title: const Text('جداول الخميس الأسبوعية'),
+        actions: [
+          IconButton(
+            tooltip: 'نسخ ملخص واتساب',
+            icon: const Icon(Icons.copy_rounded, color: Color(0xFF22C55E)),
+            onPressed: _copyWeeklyWhatsApp,
+          ),
+        ],
+      ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -1695,13 +2153,24 @@ class _WeeklyTabState extends State<WeeklyTab> {
                       .toList(),
                 ),
               ),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                onPressed: _exportSupervisorsSheet,
-                icon: const Icon(Icons.download_rounded),
-                label: Text('تصدير شيت المشرف (${widget.supervisorName})'),
-              ),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.tonalIcon(
+                    onPressed: _autoDistributeSupervisorWeek,
+                    icon: const Icon(Icons.auto_awesome_rounded),
+                    label: const Text('توزيع ذكي للأسبوع'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: _exportSupervisorsSheet,
+                    icon: const Icon(Icons.download_rounded),
+                    label: const Text('تصدير شيت المشرف'),
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 12),
             ...List.generate(6, (d) {
@@ -1771,6 +2240,8 @@ class MonthlyTab extends StatefulWidget {
 class _MonthlyTabState extends State<MonthlyTab> {
   late DateTime fromDate;
   late DateTime toDate;
+  String searchQuery = '';
+  String selectedUnitFilter = 'الكل';
 
   @override
   void initState() {
@@ -1785,7 +2256,7 @@ class _MonthlyTabState extends State<MonthlyTab> {
     }
   }
 
-  List<DailyRecord> _filtered() {
+  List<DailyRecord> _filteredRecords() {
     return widget.records.where((r) {
       final dt = DateTime.tryParse(r.date);
       if (dt == null) return false;
@@ -1793,7 +2264,24 @@ class _MonthlyTabState extends State<MonthlyTab> {
     }).toList();
   }
 
+  List<Employee> _filteredEmployees() {
+    return widget.employees.where((e) {
+      final matchesSearch = searchQuery.isEmpty ||
+          normalizeAr(e.name).contains(normalizeAr(searchQuery)) ||
+          normalizeAr(e.unit).contains(normalizeAr(searchQuery));
+      final matchesUnit = selectedUnitFilter == 'الكل' ||
+          normalizeAr(e.unit).contains(normalizeAr(selectedUnitFilter));
+      return matchesSearch && matchesUnit;
+    }).toList();
+  }
+
   void _openEmployeeDetails(Employee emp, List<DailyRecord> empRecs) {
+    final yr = toDate.year;
+    final usedAnnual = usedLeaveInYear(emp, widget.records, 'اعتيادي', yr);
+    final usedCasual = usedLeaveInYear(emp, widget.records, 'عارضة', yr);
+    final remAnnual = emp.annualBalance - usedAnnual;
+    final remCasual = emp.casualBalance - usedCasual;
+
     showModalBottomSheet(
       context: context,
       backgroundColor: const Color(0xFF1E293B),
@@ -1814,12 +2302,61 @@ class _MonthlyTabState extends State<MonthlyTab> {
               '${emp.unit} • من ${formatDateIso(fromDate)} إلى ${formatDateIso(toDate)}',
               style: const TextStyle(fontSize: 12, color: Colors.white60),
             ),
-            const Divider(height: 24, color: Colors.white12),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0F172A),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.white12),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  Column(
+                    children: [
+                      const Text('رصيد الاعتيادي المتبقي',
+                          style:
+                              TextStyle(fontSize: 11, color: Colors.white60)),
+                      Text(
+                        '$remAnnual / ${emp.annualBalance}',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.bold,
+                          color: remAnnual <= 0
+                              ? Colors.redAccent
+                              : const Color(0xFF22C55E),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Column(
+                    children: [
+                      const Text('رصيد العارضة المتبقي',
+                          style:
+                              TextStyle(fontSize: 11, color: Colors.white60)),
+                      Text(
+                        '$remCasual / ${emp.casualBalance}',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.bold,
+                          color: remCasual <= 0
+                              ? Colors.redAccent
+                              : const Color(0xFF38BDF8),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 20, color: Colors.white12),
             if (empRecs.isEmpty)
               const Padding(
-                padding: EdgeInsets.symmetric(vertical: 24),
+                padding: EdgeInsets.symmetric(vertical: 20),
                 child: Center(
-                  child: Text('سجل نظيف — لا توجد إجازات أو تأخيرات في هذه الفترة',
+                  child: Text(
+                      'سجل نظيف — لا توجد إجازات أو تأخيرات في هذه الفترة',
                       style: TextStyle(color: Color(0xFF22C55E))),
                 ),
               )
@@ -1869,7 +2406,7 @@ class _MonthlyTabState extends State<MonthlyTab> {
   }
 
   Future<void> _exportManPower() async {
-    final recs = _filtered();
+    final recs = _filteredRecords();
     final ex = await loadTemplateExcel('assets/manpower.xlsx');
     final s = getFirstSheet(ex);
     s.isRTL = true;
@@ -1893,7 +2430,7 @@ class _MonthlyTabState extends State<MonthlyTab> {
       final row = i + 1;
       final vals = [
         xls.IntCellValue(row),
-        xls.TextCellValue(emp.name),
+        xls.TextCellValue(emp.name), // الاسم الكامل في شيت الـ ManPower
         xls.TextCellValue(emp.unit),
         xls.TextCellValue(emp.gov),
         xls.IntCellValue(annual),
@@ -1920,19 +2457,22 @@ class _MonthlyTabState extends State<MonthlyTab> {
     if (bytes != null) {
       await file.writeAsBytes(bytes);
       widget.onNotify('تم حفظ $fileName في مجلد A2R Team');
-      await Share.shareXFiles([XFile(file.path)], text: fileName);
+      if (mounted) await showExportedFileSheet(context, file.path, fileName);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final recs = _filtered();
+    final recs = _filteredRecords();
+    final visibleEmps = _filteredEmployees();
+    final yr = toDate.year;
+
     return Scaffold(
       appBar: AppBar(title: const Text('تقفيل الشهر • ManPower')),
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
             child: Row(
               children: [
                 Expanded(
@@ -1978,19 +2518,59 @@ class _MonthlyTabState extends State<MonthlyTab> {
               ),
             ),
           ),
-          const SizedBox(height: 12),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+            child: TextField(
+              onChanged: (v) => setState(() => searchQuery = v.trim()),
+              decoration: InputDecoration(
+                hintText: 'بحث بالاسم أو الوحدة...',
+                prefixIcon: const Icon(Icons.search_rounded),
+                isDense: true,
+                filled: true,
+                fillColor: const Color(0xFF1E293B),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+            ),
+          ),
+          SizedBox(
+            height: 44,
+            child: ListView(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              scrollDirection: Axis.horizontal,
+              children: ['الكل', ...baseUnitNames].map((u) {
+                final active = selectedUnitFilter == u;
+                return Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: ChoiceChip(
+                    label: Text(u, style: const TextStyle(fontSize: 12)),
+                    selected: active,
+                    selectedColor: const Color(0xFF22C55E),
+                    onSelected: (_) => setState(() => selectedUnitFilter = u),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+          const SizedBox(height: 6),
           Expanded(
             child: ListView.builder(
               padding: const EdgeInsets.symmetric(horizontal: 16),
-              itemCount: widget.employees.length,
+              itemCount: visibleEmps.length,
               itemBuilder: (_, i) {
-                final emp = widget.employees[i];
+                final emp = visibleEmps[i];
                 final empRecs =
                     recs.where((r) => r.employeeId == emp.id).toList();
                 final a = empRecs.where((r) => r.type == 'اعتيادي').length;
                 final c = empRecs.where((r) => r.type == 'عارضة').length;
                 final ab = empRecs.where((r) => r.type == 'غياب').length;
                 final s = empRecs.where((r) => r.type == 'مرضي').length;
+                final remA = emp.annualBalance -
+                    usedLeaveInYear(emp, widget.records, 'اعتيادي', yr);
+                final remC = emp.casualBalance -
+                    usedLeaveInYear(emp, widget.records, 'عارضة', yr);
                 return Card(
                   color: const Color(0xFF1E293B),
                   margin: const EdgeInsets.only(bottom: 8),
@@ -1998,7 +2578,8 @@ class _MonthlyTabState extends State<MonthlyTab> {
                     onTap: () => _openEmployeeDetails(emp, empRecs),
                     title: Text(shortName(emp.name),
                         style: const TextStyle(fontWeight: FontWeight.bold)),
-                    subtitle: Text('${emp.unit} • اضغط للتفاصيل'),
+                    subtitle: Text(
+                        '${emp.unit} • متبقي: اعتيادي $remA / عارضة $remC'),
                     trailing: Text(
                       'اعتيادي: $a | عارضة: $c\nغياب: $ab | مرضي: $s',
                       textAlign: TextAlign.left,
@@ -2017,7 +2598,7 @@ class _MonthlyTabState extends State<MonthlyTab> {
 
 // ==================== 4. TEAM & BULK PASTE TAB ====================
 
-class TeamTab extends StatelessWidget {
+class TeamTab extends StatefulWidget {
   final List<Employee> employees;
   final Future<void> Function() onChanged;
   final Future<void> Function() onBackup;
@@ -2032,6 +2613,14 @@ class TeamTab extends StatelessWidget {
     required this.onRestore,
     required this.onNotify,
   });
+
+  @override
+  State<TeamTab> createState() => _TeamTabState();
+}
+
+class _TeamTabState extends State<TeamTab> {
+  String searchQuery = '';
+  String selectedUnitFilter = 'الكل';
 
   void _openBulkPaste(BuildContext context) {
     final ctrl = TextEditingController();
@@ -2076,7 +2665,7 @@ class TeamTab extends StatelessWidget {
                 final unit = parts.length > 1 ? parts[1].trim() : 'الإسكندرية';
                 final role = parts.length > 2 ? parts[2].trim() : 'أساسي';
                 if (name.isNotEmpty) {
-                  employees.add(Employee(
+                  widget.employees.add(Employee(
                     id: '${DateTime.now().microsecondsSinceEpoch}_$added',
                     name: name,
                     unit: unit,
@@ -2087,8 +2676,8 @@ class TeamTab extends StatelessWidget {
                 }
               }
               Navigator.pop(ctx);
-              await onChanged();
-              onNotify('تمت إضافة $added فرد بنجاح');
+              await widget.onChanged();
+              widget.onNotify('تمت إضافة $added فرد بنجاح');
             },
             child: const Text('إضافة الكل'),
           ),
@@ -2100,6 +2689,10 @@ class TeamTab extends StatelessWidget {
   void _openEditEmployee(BuildContext context, {Employee? emp}) {
     final nameCtrl = TextEditingController(text: emp?.name ?? '');
     final unitCtrl = TextEditingController(text: emp?.unit ?? '');
+    final annualCtrl =
+        TextEditingController(text: '${emp?.annualBalance ?? 15}');
+    final casualCtrl =
+        TextEditingController(text: '${emp?.casualBalance ?? 6}');
     String role = emp?.role ?? 'أساسي';
     bool inJokerTable = emp?.showInJokerTable ?? (role == 'جوكر');
 
@@ -2119,7 +2712,8 @@ class TeamTab extends StatelessWidget {
                   TextField(
                     controller: nameCtrl,
                     decoration: const InputDecoration(
-                        labelText: 'الاسم', border: OutlineInputBorder()),
+                        labelText: 'الاسم الكامل',
+                        border: OutlineInputBorder()),
                   ),
                   const SizedBox(height: 10),
                   TextField(
@@ -2163,6 +2757,34 @@ class TeamTab extends StatelessWidget {
                         .toList(),
                     onChanged: (v) => setD(() => role = v ?? 'أساسي'),
                   ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: annualCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'رصيد اعتيادي',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: casualCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'رصيد عارضة',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                   const SizedBox(height: 8),
                   SwitchListTile(
                     value: inJokerTable,
@@ -2182,22 +2804,28 @@ class TeamTab extends StatelessWidget {
             FilledButton(
               onPressed: () async {
                 if (nameCtrl.text.trim().isEmpty) return;
+                final ann = int.tryParse(annualCtrl.text.trim()) ?? 15;
+                final cas = int.tryParse(casualCtrl.text.trim()) ?? 6;
                 if (emp == null) {
-                  employees.add(Employee(
+                  widget.employees.add(Employee(
                     id: DateTime.now().millisecondsSinceEpoch.toString(),
                     name: nameCtrl.text.trim(),
                     unit: unitCtrl.text.trim(),
                     role: role,
                     showInJokerTable: inJokerTable,
+                    annualBalance: ann,
+                    casualBalance: cas,
                   ));
                 } else {
                   emp.name = nameCtrl.text.trim();
                   emp.unit = unitCtrl.text.trim();
                   emp.role = role;
                   emp.showInJokerTable = inJokerTable;
+                  emp.annualBalance = ann;
+                  emp.casualBalance = cas;
                 }
                 Navigator.pop(ctx);
-                await onChanged();
+                await widget.onChanged();
               },
               child: const Text('حفظ'),
             ),
@@ -2209,19 +2837,78 @@ class TeamTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isFiltering =
+        searchQuery.isNotEmpty || selectedUnitFilter != 'الكل';
+    final visibleList = widget.employees.where((e) {
+      final matchesSearch = searchQuery.isEmpty ||
+          normalizeAr(e.name).contains(normalizeAr(searchQuery)) ||
+          normalizeAr(e.unit).contains(normalizeAr(searchQuery));
+      final matchesUnit = selectedUnitFilter == 'الكل' ||
+          normalizeAr(e.unit).contains(normalizeAr(selectedUnitFilter)) ||
+          normalizeAr(e.role) == normalizeAr(selectedUnitFilter);
+      return matchesSearch && matchesUnit;
+    }).toList();
+
+    Widget buildCard(Employee e, int displayIndex, bool allowDrag) {
+      return Card(
+        key: ValueKey(e.id),
+        color: const Color(0xFF1E293B),
+        margin: const EdgeInsets.only(bottom: 8),
+        child: ListTile(
+          leading: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (allowDrag)
+                ReorderableDragStartListener(
+                  index: displayIndex,
+                  child: const Padding(
+                    padding: EdgeInsets.only(left: 8),
+                    child: Icon(Icons.drag_handle_rounded,
+                        color: Colors.white54),
+                  ),
+                ),
+              CircleAvatar(
+                backgroundColor: e.role == 'جوكر'
+                    ? Colors.amber.withOpacity(0.2)
+                    : e.role == 'مشرف'
+                        ? const Color(0xFF38BDF8).withOpacity(0.2)
+                        : const Color(0xFF22C55E).withOpacity(0.2),
+                child: Text(
+                  '${displayIndex + 1}',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+          title:
+              Text(e.name, style: const TextStyle(fontWeight: FontWeight.bold)),
+          subtitle: Text(
+              '${e.unit} • ${e.role}${e.showInJokerTable ? ' • جدول الجواكر' : ''}'),
+          onTap: () => _openEditEmployee(context, emp: e),
+          trailing: IconButton(
+            icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+            onPressed: () async {
+              widget.employees.removeWhere((x) => x.id == e.id);
+              await widget.onChanged();
+            },
+          ),
+        ),
+      );
+    }
+
     return Scaffold(
       appBar: AppBar(
-        title: Text('إدارة التيم (${employees.length})'),
+        title: Text('إدارة التيم (${widget.employees.length})'),
         actions: [
           IconButton(
             tooltip: 'حفظ نسخة احتياطية',
             icon: const Icon(Icons.backup_rounded),
-            onPressed: onBackup,
+            onPressed: widget.onBackup,
           ),
           IconButton(
             tooltip: 'استعادة نسخة احتياطية',
             icon: const Icon(Icons.restore_rounded),
-            onPressed: onRestore,
+            onPressed: widget.onRestore,
           ),
           IconButton(
             tooltip: 'لصق جماعي',
@@ -2237,63 +2924,67 @@ class TeamTab extends StatelessWidget {
         icon: const Icon(Icons.person_add_rounded),
         label: const Text('إضافة فرد'),
       ),
-      body: ReorderableListView.builder(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 90),
-        buildDefaultDragHandles: false,
-        itemCount: employees.length,
-        onReorder: (oldIndex, newIndex) async {
-          if (newIndex > oldIndex) newIndex -= 1;
-          final item = employees.removeAt(oldIndex);
-          employees.insert(newIndex, item);
-          await onChanged();
-        },
-        itemBuilder: (_, i) {
-          final e = employees[i];
-          return Card(
-            key: ValueKey(e.id),
-            color: const Color(0xFF1E293B),
-            margin: const EdgeInsets.only(bottom: 8),
-            child: ListTile(
-              leading: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ReorderableDragStartListener(
-                    index: i,
-                    child: const Padding(
-                      padding: EdgeInsets.only(left: 8),
-                      child: Icon(Icons.drag_handle_rounded,
-                          color: Colors.white54),
-                    ),
-                  ),
-                  CircleAvatar(
-                    backgroundColor: e.role == 'جوكر'
-                        ? Colors.amber.withOpacity(0.2)
-                        : e.role == 'مشرف'
-                            ? const Color(0xFF38BDF8).withOpacity(0.2)
-                            : const Color(0xFF22C55E).withOpacity(0.2),
-                    child: Text(
-                      '${i + 1}',
-                      style: const TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                ],
-              ),
-              title: Text(e.name,
-                  style: const TextStyle(fontWeight: FontWeight.bold)),
-              subtitle: Text(
-                  '${e.unit} • ${e.role}${e.showInJokerTable ? ' • جدول الجواكر' : ''}'),
-              onTap: () => _openEditEmployee(context, emp: e),
-              trailing: IconButton(
-                icon:
-                    const Icon(Icons.delete_outline, color: Colors.redAccent),
-                onPressed: () async {
-                  employees.removeAt(i);
-                  await onChanged();
-                },
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+            child: TextField(
+              onChanged: (v) => setState(() => searchQuery = v.trim()),
+              decoration: InputDecoration(
+                hintText: 'بحث بالاسم أو الوحدة...',
+                prefixIcon: const Icon(Icons.search_rounded),
+                isDense: true,
+                filled: true,
+                fillColor: const Color(0xFF1E293B),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: BorderSide.none,
+                ),
               ),
             ),
-          );
-        },
+          ),
+          SizedBox(
+            height: 44,
+            child: ListView(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              scrollDirection: Axis.horizontal,
+              children: ['الكل', 'جوكر', ...baseUnitNames].map((u) {
+                final active = selectedUnitFilter == u;
+                return Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: ChoiceChip(
+                    label: Text(u, style: const TextStyle(fontSize: 12)),
+                    selected: active,
+                    selectedColor: const Color(0xFF22C55E),
+                    onSelected: (_) => setState(() => selectedUnitFilter = u),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Expanded(
+            child: isFiltering
+                ? ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 90),
+                    itemCount: visibleList.length,
+                    itemBuilder: (_, i) => buildCard(visibleList[i], i, false),
+                  )
+                : ReorderableListView.builder(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 90),
+                    buildDefaultDragHandles: false,
+                    itemCount: widget.employees.length,
+                    onReorder: (oldIndex, newIndex) async {
+                      if (newIndex > oldIndex) newIndex -= 1;
+                      final item = widget.employees.removeAt(oldIndex);
+                      widget.employees.insert(newIndex, item);
+                      await widget.onChanged();
+                    },
+                    itemBuilder: (_, i) =>
+                        buildCard(widget.employees[i], i, true),
+                  ),
+          ),
+        ],
       ),
     );
   }
