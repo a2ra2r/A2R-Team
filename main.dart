@@ -733,8 +733,12 @@ bool isLeaveType(String t) =>
     t == 'اعتيادي' || t == 'عارضة' || t == 'مرضي' || t == 'غياب';
 
 String? matchUnitKeyGlobal(String rawUnit) {
-  final norm = normalizeAr(
-      rawUnit.replaceAll('(تغطية)', '').replaceAll('(تكليف)', '').trim());
+  final norm = normalizeAr(rawUnit
+      .replaceAll('(تغطية)', '')
+      .replaceAll('(احتياطي)', '')
+      .replaceAll('(طوارئ)', '')
+      .replaceAll('(تكليف)', '')
+      .trim());
   if (norm.isEmpty) return null;
   for (final unitKey in unitRequiredHeadcount.keys) {
     final kNorm = normalizeAr(unitKey);
@@ -743,6 +747,30 @@ String? matchUnitKeyGlobal(String rawUnit) {
     }
   }
   return null;
+}
+
+String fullUnitNameForManPower(String rawUnit) {
+  final trimmed = rawUnit.trim();
+  if (trimmed.isEmpty) return '';
+  final norm = normalizeAr(trimmed);
+  // لو مكتوبة بالفعل "وحدة مرور" أو "وحده مرور" أو "مجمع" أو "منفذ" أو "وحدة ق.م" أو "تناوب" أو "جوكر" أو "تغطيات" أو "الإسكندرية"
+  if (norm.startsWith('وحده مرور') ||
+      norm.startsWith('وحده ق.م') ||
+      norm.startsWith('مجمع') ||
+      norm.startsWith('منفذ') ||
+      norm.contains('تناوب') ||
+      norm.contains('جوكر') ||
+      norm.contains('تغطيات') ||
+      norm == normalizeAr('الإسكندرية')) {
+    return trimmed;
+  }
+  if (norm == normalizeAr('مصطفى كامل')) {
+    return 'وحدة ق.م مصطفى كامل';
+  }
+  if (norm.startsWith('مرور ')) {
+    return 'وحدة $trimmed';
+  }
+  return 'وحدة مرور $trimmed';
 }
 
 /// يحسب توزيع الجواكر الذكي ليوم واحد بناءً على:
@@ -785,8 +813,10 @@ Map<String, String> buildSmartDayJokerMap({
     final foundTask = dayRecs.where((r) =>
         normalizeAr(shortName(r.employeeName)) == nNorm && r.type == 'تكليف');
     if (foundTask.isNotEmpty) {
-      final u = matchUnitKeyGlobal(foundTask.first.unit) ?? foundTask.first.unit;
-      return '$u (تغطية)';
+      final tRec = foundTask.first;
+      final u = matchUnitKeyGlobal(tRec.unit) ?? tRec.unit;
+      final sub = tRec.penaltyReason.isNotEmpty ? tRec.penaltyReason : 'تغطية';
+      return '$u ($sub)';
     }
 
     // 3. لو الفرد متسجل تغطية لحد في اليومية
@@ -1265,7 +1295,12 @@ class _DailyTabState extends State<DailyTab> {
   DateTime selectedDate = DateTime.now();
 
   String? _matchUnitKey(String rawUnit) {
-    final norm = normalizeAr(rawUnit.replaceAll('(تغطية)', '').trim());
+    final norm = normalizeAr(rawUnit
+        .replaceAll('(تغطية)', '')
+        .replaceAll('(احتياطي)', '')
+        .replaceAll('(طوارئ)', '')
+        .replaceAll('(تكليف)', '')
+        .trim());
     if (norm.isEmpty) return null;
     for (final unitKey in unitRequiredHeadcount.keys) {
       final kNorm = normalizeAr(unitKey);
@@ -1343,9 +1378,10 @@ class _DailyTabState extends State<DailyTab> {
         final rec = activeTaskByEmp[nameNorm]!;
         final targetUnit = _matchUnitKey(rec.unit);
         if (targetUnit != null) {
+          final sub = rec.penaltyReason.isNotEmpty ? rec.penaltyReason : 'تغطية';
           roster[targetUnit]!.add({
             'name': sName,
-            'tag': rec.notes.isNotEmpty ? 'تكليف: ${rec.notes}' : 'تكليف تغطية',
+            'tag': rec.notes.isNotEmpty ? '$sub: ${rec.notes}' : 'تكليف ($sub)',
           });
           placedNames.add(nameNorm);
         }
@@ -1628,6 +1664,8 @@ class _DailyTabState extends State<DailyTab> {
     String selectedType = 'اعتيادي';
     String coveredBy = '';
     String taskUnit = baseUnitNames.first;
+    String taskSubType = 'تغطية';
+    final taskSubTypes = ['تغطية', 'احتياطي', 'طوارئ'];
     final reasonCtrl = TextEditingController();
     final notesCtrl = TextEditingController();
     final types = [
@@ -1764,6 +1802,31 @@ class _DailyTabState extends State<DailyTab> {
                   ),
                   const SizedBox(height: 12),
                   if (isTask) ...[
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        'نوع التكليف:',
+                        style: TextStyle(fontSize: 12, color: Colors.white70),
+                      ),
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: taskSubTypes.map((st) {
+                        final active = taskSubType == st;
+                        return ChoiceChip(
+                          label: Text(st),
+                          selected: active,
+                          selectedColor: st == 'طوارئ'
+                              ? Colors.redAccent
+                              : st == 'احتياطي'
+                                  ? const Color(0xFF38BDF8)
+                                  : Colors.amber,
+                          onSelected: (_) => setModal(() => taskSubType = st),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
                       value: taskUnit,
                       decoration: const InputDecoration(
@@ -1826,7 +1889,7 @@ class _DailyTabState extends State<DailyTab> {
                         employeeName: shortName(selectedEmp.name),
                         unit: isTask ? taskUnit : selectedEmp.unit,
                         type: selectedType,
-                        penaltyReason: reasonCtrl.text.trim(),
+                        penaltyReason: isTask ? taskSubType : reasonCtrl.text.trim(),
                         notes: notesCtrl.text.trim(),
                         coveredBy: isTask ? '' : coveredBy,
                       );
@@ -3130,6 +3193,7 @@ class _MonthlyTabState extends State<MonthlyTab> {
       int late = empRecs.where((r) => r.type == 'تأخير').length;
       int adminPen = empRecs.where((r) => r.type == 'جزاء إداري').length;
       String reasons = empRecs
+          .where((r) => r.type != 'تكليف')
           .map((r) => r.penaltyReason)
           .where((e) => e.isNotEmpty)
           .join(' / ');
@@ -3140,7 +3204,7 @@ class _MonthlyTabState extends State<MonthlyTab> {
       cellUpdates[row] = {
         1: i + 1,
         2: emp.name,
-        3: emp.unit,
+        3: fullUnitNameForManPower(emp.unit),
         4: emp.gov,
         5: annual,
         6: casual,
