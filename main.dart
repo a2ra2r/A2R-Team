@@ -281,6 +281,28 @@ String shortName(String fullName) {
   return '${parts[0]} ${parts[1]}';
 }
 
+/// رقم الإصدار: بيتحط وقت البناء على GitHub (نفس رقم الـ Release v1.0.N).
+const String kAppVersion =
+    String.fromEnvironment('APP_VERSION', defaultValue: 'تجريبي');
+
+/// الاسم الصح لأحمد مصطفي (أكده أحمد ٢٣/١١/٢٠٢٦): «احمد فريد» هو هو «احمد مصطفي».
+const String kAhmedMostafa = 'احمد مصطفي';
+
+/// أسماء لنفس الشخص ← الاسم الصح (المقارنة بعد توحيد الحروف ى/ي، أ/ا، ة/ه).
+final Map<String, String> personAliases = {
+  normalizeAr('احمد فريد'): kAhmedMostafa,
+  normalizeAr('احمد مصطفي'): kAhmedMostafa,
+};
+
+/// لو الاسم واحد من أسماء نفس الشخص يرجع الاسم الصح، وإلا يرجع زي ما هو.
+String canonicalPersonName(String name) =>
+    personAliases[normalizeAr(shortName(name))] ?? name;
+
+/// نفس الشخص حتى لو مكتوب باسمه التاني.
+bool samePerson(String a, String b) =>
+    normalizeAr(shortName(canonicalPersonName(a))) ==
+    normalizeAr(shortName(canonicalPersonName(b)));
+
 String formatDateIso(DateTime d) =>
     '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
@@ -824,10 +846,10 @@ class TeamRules {
     List<String>? supFlex,
     List<String>? companyJokers,
   })  : ajamiChain =
-            ajamiChain ?? ['محمد زكريا', 'احمد مصطفي', 'احمد فريد'],
+            ajamiChain ?? ['محمد زكريا', kAhmedMostafa],
         mohamedCovers = mohamedCovers ?? ['مصطفى كامل', 'مجمع خدمات مصر'],
         bassemCovers = bassemCovers ?? ['القباري', 'مديرية الأمن'],
-        partners = partners ?? ['احمد مصطفي', 'احمد فريد'],
+        partners = partners ?? [kAhmedMostafa],
         supExclusive =
             supExclusive ?? List<String>.from(mutuallyExclusiveSupervisorUnits),
         supFlex = supFlex ?? ['محرم بك', 'مجمع خدمات مصر', 'مصطفى كامل'],
@@ -895,12 +917,182 @@ class TeamRules {
     );
   }
 
+  /// توحيد أسماء نفس الشخص جوه القواعد (احمد فريد ← احمد مصطفي) ومسح التكرار.
+  /// بيرجع true لو اتغير حاجة.
+  bool canonicalize() {
+    var changed = false;
+    String c(String v) {
+      final n = canonicalPersonName(v);
+      if (n != v) changed = true;
+      return n;
+    }
+
+    List<String> cl(List<String> l) {
+      final out = <String>[];
+      for (final v in l) {
+        final n = c(v);
+        if (out.any((x) => sameShort(x, n))) {
+          changed = true;
+          continue;
+        }
+        out.add(n);
+      }
+      return out;
+    }
+
+    jaber = c(jaber);
+    mohamedAhmed = c(mohamedAhmed);
+    bassemMohamed = c(bassemMohamed);
+    bassemMostafa = c(bassemMostafa);
+    zakaria = c(zakaria);
+    walid = c(walid);
+    saturdayAbisName = c(saturdayAbisName);
+    ajamiChain = cl(ajamiChain);
+    partners = cl(partners);
+    companyJokers = cl(companyJokers);
+    return changed;
+  }
+
+  /// نسخة من القواعد متطابقة مع أسماء التيم الفعلية: لو اسم في القواعد مش موجود
+  /// في التيم بس اسمه التاني موجود (احمد فريد/احمد مصطفي)، بناخد الاسم اللي في التيم.
+  /// القوايم بتاخد كل أسماء نفس الشخص الموجودة (عشان نفس نتيجة القواعد القديمة بالظبط).
+  TeamRules resolvedFor(Iterable<String> teamNames) {
+    final team = teamNames.toList();
+    if (team.isEmpty) return this;
+    String one(String v) {
+      if (team.any((t) => sameShort(t, v))) return v;
+      for (final t in team) {
+        if (samePerson(t, v)) return shortName(t);
+      }
+      return v;
+    }
+
+    List<String> many(List<String> l) {
+      final out = <String>[];
+      void add(String x) {
+        if (!out.any((o) => sameShort(o, x))) out.add(x);
+      }
+
+      for (final v in l) {
+        final exact = team.any((t) => sameShort(t, v));
+        if (exact) add(v);
+        final others = team
+            .where((t) => !sameShort(t, v) && samePerson(t, v))
+            .map(shortName)
+            .toList();
+        if (!exact && others.isEmpty) add(v);
+        others.forEach(add);
+      }
+      return out;
+    }
+
+    final r = copy();
+    r.jaber = one(jaber);
+    r.mohamedAhmed = one(mohamedAhmed);
+    r.bassemMohamed = one(bassemMohamed);
+    r.bassemMostafa = one(bassemMostafa);
+    r.zakaria = one(zakaria);
+    r.walid = one(walid);
+    r.saturdayAbisName = one(saturdayAbisName);
+    r.ajamiChain = many(ajamiChain);
+    r.partners = many(partners);
+    r.companyJokers = many(companyJokers);
+    return r;
+  }
+
+  /// لما اسم حد يتغير في التيم: كل القواعد اللي عليه بتتنقل للاسم الجديد.
+  void renamePerson(String from, String to) {
+    String f(String v) => sameShort(v, from) ? to : v;
+    jaber = f(jaber);
+    mohamedAhmed = f(mohamedAhmed);
+    bassemMohamed = f(bassemMohamed);
+    bassemMostafa = f(bassemMostafa);
+    zakaria = f(zakaria);
+    walid = f(walid);
+    saturdayAbisName = f(saturdayAbisName);
+    ajamiChain = ajamiChain.map(f).toList();
+    partners = partners.map(f).toList();
+    companyJokers = companyJokers.map(f).toList();
+  }
+
   TeamRules copy() => TeamRules.fromJson(
       jsonDecode(jsonEncode(toJson())) as Map<String, dynamic>);
 }
 
 /// القواعد الحالية للتطبيق (بتتحمل من التخزين عند الفتح).
 TeamRules currentRules = TeamRules();
+
+/// توحيد أسماء نفس الشخص في البيانات المحفوظة (احمد فريد/احمد مصطفى ← احمد مصطفي):
+/// أسماء التيم، السجلات (الموظف والتغطية)، جدول الجواكر المحفوظ، والقواعد.
+/// لو نفس الشخص متسجل مرتين في التيم بيتدمجوا في واحد وسجلاته بتتنقل له.
+/// بيرجع عدد التغييرات (0 = مفيش حاجة اتغيرت).
+int migratePersonNames({
+  required List<Employee> employees,
+  required List<DailyRecord> records,
+  required Map<String, Map<String, Map<String, String>>> weeklyJokers,
+  required TeamRules rules,
+}) {
+  var n = 0;
+  final keptByKey = <String, Employee>{};
+  final idMap = <String, String>{};
+  final remove = <Employee>[];
+  for (final e in employees) {
+    final c = canonicalPersonName(e.name);
+    if (c == e.name) continue;
+    e.name = c;
+    n++;
+  }
+  for (final e in employees) {
+    if (!personAliases.containsKey(normalizeAr(shortName(e.name)))) continue;
+    final k = normalizeAr(shortName(e.name));
+    final kept = keptByKey[k];
+    if (kept == null) {
+      keptByKey[k] = e;
+      continue;
+    }
+    kept.showInJokerTable = kept.showInJokerTable || e.showInJokerTable;
+    if (kept.role != 'جوكر' && e.role == 'جوكر') kept.role = 'جوكر';
+    idMap[e.id] = kept.id;
+    remove.add(e);
+    n++;
+  }
+  employees.removeWhere(remove.contains);
+  for (final r in records) {
+    final en = canonicalPersonName(r.employeeName);
+    if (en != r.employeeName) {
+      r.employeeName = en;
+      n++;
+    }
+    if (r.coveredBy.isNotEmpty) {
+      final cb = canonicalPersonName(r.coveredBy);
+      if (cb != r.coveredBy) {
+        r.coveredBy = cb;
+        n++;
+      }
+    }
+    final nid = idMap[r.employeeId];
+    if (nid != null) {
+      r.employeeId = nid;
+      n++;
+    }
+  }
+  for (final days in weeklyJokers.values) {
+    for (final entry in days.entries.toList()) {
+      final m = entry.value;
+      if (!m.keys.any((k) => canonicalPersonName(k) != k)) continue;
+      final out = <String, String>{};
+      m.forEach((k, v) {
+        final c = canonicalPersonName(k);
+        if (c != k) n++;
+        final old = out[c];
+        if (old == null || old.trim().isEmpty) out[c] = v;
+      });
+      days[entry.key] = out;
+    }
+  }
+  if (rules.canonicalize()) n++;
+  return n;
+}
 
 /// مقارنة اسم بدور في القواعد (بنفس طريقة المقارنة القديمة).
 bool sameShort(String a, String b) =>
@@ -943,7 +1135,8 @@ Map<String, String> buildSmartDayJokerMap({
   required bool rotationSwapped,
   TeamRules? rules,
 }) {
-  final R = rules ?? currentRules;
+  final R = (rules ?? currentRules)
+      .resolvedFor([...jokerNames, ...employees.map((e) => e.name)]);
   final iso = formatDateIso(dt);
   final dayRecs = records.where((r) => r.date == iso).toList();
   final sat = getNearestSaturday(dt);
@@ -1173,7 +1366,8 @@ SupervisorPlan buildSmartSupervisorWeek({
   required String supervisorName,
   TeamRules? rules,
 }) {
-  final R = rules ?? currentRules;
+  final R = (rules ?? currentRules)
+      .resolvedFor([...jokerNames, ...employees.map((e) => e.name)]);
   var supSeed = seed;
   final weekKey = formatDateIso(weekStart);
   final currentMonth = weekStart.month;
@@ -1470,6 +1664,7 @@ Map<String, dynamic> buildBackupPayload({
       'rules': rules.toJson(),
       'savedAt': DateTime.now().toIso8601String(),
       'app': 'A2R Team',
+      'appVersion': kAppVersion,
       'installId': currentInstallId,
     };
 
@@ -1771,7 +1966,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
       'باسم مصطفي',
       'احمد وليد',
       'محمد زكريا',
-      'احمد فريد',
+      kAhmedMostafa,
     ];
   }
 
@@ -1835,6 +2030,14 @@ class _MainHomeScreenState extends State<MainHomeScreen>
             (list as List).map((e) => SupervisorMove.fromJson(e)).toList(),
           ));
     }
+
+    // توحيد الأسماء (احمد فريد ← احمد مصطفي) في البيانات القديمة
+    final renamed = migratePersonNames(
+        employees: employees,
+        records: records,
+        weeklyJokers: weeklyJokers,
+        rules: currentRules);
+    if (renamed > 0 && !_freshInstall) await _saveAll();
 
     await _ensureEmptyTemplates();
     storageOk = await hasSharedStorageAccess();
@@ -1920,7 +2123,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
       mk('باسم محمد', 'تغطيات', 'جوكر', inTable: true),
       mk('باسم مصطفي', 'المنتزه', 'جوكر', inTable: true),
       mk('محمد زكريا', 'تناوب أبيس/برج العرب', 'جوكر', inTable: true),
-      mk('احمد فريد', 'تناوب أبيس/برج العرب', 'جوكر', inTable: true),
+      mk(kAhmedMostafa, 'تناوب أبيس/برج العرب', 'جوكر', inTable: true),
       mk('احمد وليد', 'محرم بك', 'أساسي', inTable: true),
       mk('أمير', 'محرم بك', 'أساسي'),
       mk('سماح', 'المنتزه', 'أساسي'),
@@ -1936,6 +2139,11 @@ class _MainHomeScreenState extends State<MainHomeScreen>
   }
 
   Future<void> _saveAll() async {
+    migratePersonNames(
+        employees: employees,
+        records: records,
+        weeklyJokers: weeklyJokers,
+        rules: currentRules);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
         'a2r_employees', jsonEncode(employees.map((e) => e.toJson()).toList()));
@@ -2584,6 +2792,125 @@ class _DailyTabState extends State<DailyTab> {
     return roster;
   }
 
+  /// بعد التعديل من شاشة المتواجدين: نفتحها تاني بالأرقام الجديدة.
+  Future<void> _reopenRoster(String unit) async {
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    final iso = formatDateIso(selectedDate);
+    final dayRecords = widget.records.where((r) => r.date == iso).toList();
+    final roster = _computeUnitRoster(dayRecords);
+    final isOff =
+        selectedDate.weekday == DateTime.saturday && unit == 'مجمع خدمات مصر';
+    final req = isOff ? 0 : (unitRequiredHeadcount[unit] ?? 0);
+    _openUnitRosterSheet(unit, req, isOff, roster[unit] ?? []);
+  }
+
+  String? _baseUnitFor(String unit) {
+    if (baseUnitNames.contains(unit)) return unit;
+    for (final b in baseUnitNames) {
+      if (normalizeAr(b) == normalizeAr(unit)) return b;
+    }
+    final k = matchUnitKeyGlobal(unit);
+    return (k != null && baseUnitNames.contains(k)) ? k : null;
+  }
+
+  /// الضغط على فرد في شاشة المتواجدين: تعديل سجله النهارده، أو إجازة/غياب، أو نقله.
+  Future<void> _rosterPersonActions(
+      BuildContext sheetCtx, String unit, Map<String, String> m) async {
+    final name = m['name'] ?? '';
+    final emps =
+        widget.employees.where((e) => samePerson(e.name, name)).toList();
+    final iso = formatDateIso(selectedDate);
+    final recs = widget.records
+        .where((r) =>
+            r.date == iso &&
+            (samePerson(r.employeeName, name) ||
+                (r.coveredBy.isNotEmpty && samePerson(r.coveredBy, name))))
+        .toList();
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: const Color(0xFF1E293B),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (c) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
+              child: Text(name,
+                  style: const TextStyle(
+                      fontSize: 17, fontWeight: FontWeight.bold)),
+            ),
+            for (final r in recs)
+              ListTile(
+                leading: const Icon(Icons.edit_note_rounded),
+                title: Text(r.coveredBy.isNotEmpty &&
+                        samePerson(r.coveredBy, name) &&
+                        !samePerson(r.employeeName, name)
+                    ? 'تعديل التغطية (مكان ${shortName(r.employeeName)})'
+                    : 'تعديل سجله النهارده: ${r.type}'),
+                onTap: () => Navigator.pop(c, 'edit:${r.id}'),
+              ),
+            if (emps.isNotEmpty) ...[
+              ListTile(
+                leading: const Icon(Icons.event_busy_rounded),
+                title: const Text('إجازة / غياب النهارده'),
+                onTap: () => Navigator.pop(c, 'leave'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.swap_horiz_rounded),
+                title: const Text('نقله لوحدة تانية النهارده (تكليف)'),
+                onTap: () => Navigator.pop(c, 'task'),
+              ),
+            ],
+            if (recs.isEmpty && emps.isEmpty)
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Text('الاسم ده مش موجود في التيم',
+                    style: TextStyle(color: Colors.white60)),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !mounted) return;
+    if (sheetCtx.mounted) Navigator.pop(sheetCtx);
+    var saved = false;
+    if (choice.startsWith('edit:')) {
+      final id = choice.substring(5);
+      final r = recs.where((x) => x.id == id);
+      if (r.isNotEmpty) saved = await _openAddDialog(editing: r.first);
+    } else if (choice == 'leave') {
+      saved = await _openAddDialog(presetEmp: emps.first, presetType: 'اعتيادي');
+    } else if (choice == 'task') {
+      saved = await _openAddDialog(presetEmp: emps.first, presetType: 'تكليف');
+    }
+    if (saved) await _reopenRoster(unit);
+  }
+
+  /// زرار «ضيف حد هنا»: تكليف للوحدة دي النهارده، الجوكر الأول الفاضي متختار.
+  Future<void> _rosterAddPerson(
+      BuildContext sheetCtx, String unit, List<Map<String, String>> members) async {
+    if (widget.employees.isEmpty) return;
+    final here = members.map((m) => m['name'] ?? '').toList();
+    final candidates = widget.employees
+        .where((e) => e.role != 'مشرف' && !here.any((h) => samePerson(h, e.name)))
+        .toList();
+    final jokerFirst = candidates.where((e) => e.role == 'جوكر').toList();
+    final pick = jokerFirst.isNotEmpty
+        ? jokerFirst.first
+        : (candidates.isNotEmpty ? candidates.first : widget.employees.first);
+    if (sheetCtx.mounted) Navigator.pop(sheetCtx);
+    final saved = await _openAddDialog(
+        presetEmp: pick,
+        presetType: 'تكليف',
+        presetTaskUnit: _baseUnitFor(unit));
+    if (saved) await _reopenRoster(unit);
+  }
+
   void _openUnitRosterSheet(
       String unit, int req, bool isOff, List<Map<String, String>> members) {
     showModalBottomSheet(
@@ -2636,6 +2963,20 @@ class _DailyTabState extends State<DailyTab> {
               '${weekdayName(selectedDate)} - ${formatArabicDate(selectedDate)}',
               style: const TextStyle(fontSize: 12, color: Colors.white60),
             ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                const Expanded(
+                  child: Text('اضغط على أي اسم عشان تعدّله النهارده',
+                      style: TextStyle(fontSize: 11, color: Colors.white38)),
+                ),
+                TextButton.icon(
+                  onPressed: () => _rosterAddPerson(ctx, unit, members),
+                  icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
+                  label: const Text('ضيف حد هنا'),
+                ),
+              ],
+            ),
             const Divider(height: 22, color: Colors.white12),
             if (members.isEmpty)
               Padding(
@@ -2664,6 +3005,7 @@ class _DailyTabState extends State<DailyTab> {
                     return ListTile(
                       dense: true,
                       contentPadding: EdgeInsets.zero,
+                      onTap: () => _rosterPersonActions(ctx, unit, m),
                       leading: CircleAvatar(
                         radius: 16,
                         backgroundColor: isCov
@@ -2760,7 +3102,8 @@ class _DailyTabState extends State<DailyTab> {
         '📅 *تقرير التمام اليومي — ${weekdayName(selectedDate)} ${formatArabicDate(selectedDate)}*');
     sb.writeln('━━━━━━━━━━━━━━━━');
     if (selectedDate.weekday == DateTime.saturday) {
-      sb.writeln('ℹ️ *ملاحظة السبت:* خدمات مصر إجازة رسمية (أحمد سعيد في أبيس)');
+      sb.writeln(
+          'ℹ️ *ملاحظة السبت:* خدمات مصر إجازة رسمية (${shortName(currentRules.saturdayAbisName)} في أبيس)');
     }
     if (dayRecords.isEmpty) {
       sb.writeln('✅ *التمام مكتمل — لا توجد إجازات أو غيابات اليوم*');
@@ -2835,24 +3178,38 @@ class _DailyTabState extends State<DailyTab> {
     return null;
   }
 
-  void _openAddDialog({DailyRecord? editing}) {
-    if (widget.employees.isEmpty) return;
-    Employee selectedEmp = widget.employees.first;
+  /// بيرجع true بعد ما الحفظ يخلص فعلاً (عشان شاشة المتواجدين تتحدّث).
+  Future<bool> _openAddDialog(
+      {DailyRecord? editing,
+      Employee? presetEmp,
+      String? presetType,
+      String? presetTaskUnit}) {
+    if (widget.employees.isEmpty) return Future.value(false);
+    final done = Completer<bool>();
+    var saving = false;
+    void finish() {
+      if (!done.isCompleted) done.complete(true);
+    }
+
+    Employee selectedEmp = presetEmp ?? widget.employees.first;
     if (editing != null) {
       final m = widget.employees.where((e) => e.id == editing.employeeId);
       if (m.isEmpty) {
         widget.onNotify('الفرد ده اتمسح من التيم — امسح السجل وسجّله من جديد',
             isError: true);
-        return;
+        return Future.value(false);
       }
       selectedEmp = m.first;
     }
     DateTime recordDate = editing != null
         ? (DateTime.tryParse(editing.date) ?? selectedDate)
         : selectedDate;
-    String selectedType = editing?.type ?? 'اعتيادي';
+    String selectedType = editing?.type ?? presetType ?? 'اعتيادي';
     String coveredBy = editing?.coveredBy ?? '';
-    String taskUnit = baseUnitNames.first;
+    String taskUnit =
+        (presetTaskUnit != null && baseUnitNames.contains(presetTaskUnit))
+            ? presetTaskUnit
+            : baseUnitNames.first;
     String taskSubType = 'تغطية';
     final taskSubTypes = ['تغطية', 'احتياطي', 'طوارئ'];
     final reasonCtrl = TextEditingController();
@@ -2885,7 +3242,7 @@ class _DailyTabState extends State<DailyTab> {
         .toSet()
         .toList();
 
-    showModalBottomSheet(
+    showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: const Color(0xFF1E293B),
@@ -3174,8 +3531,10 @@ class _DailyTabState extends State<DailyTab> {
                             build(days[i], '${baseId}_$i'),
                         ];
                         setState(() => selectedDate = recordDate);
+                        saving = true;
                         Navigator.pop(ctx);
                         await widget.onAddMany(list);
+                        finish();
                         return;
                       }
                       final rec = build(recordDate, editing?.id ?? baseId);
@@ -3203,19 +3562,23 @@ class _DailyTabState extends State<DailyTab> {
                         if (replace != true) return;
                         if (!ctx.mounted) return;
                         setState(() => selectedDate = recordDate);
+                        saving = true;
                         Navigator.pop(ctx);
                         if (editing != null) await widget.onDelete(editing.id);
                         await widget.onUpdate(clash.id,
                             build(recordDate, clash.id));
+                        finish();
                         return;
                       }
                       setState(() => selectedDate = recordDate);
+                      saving = true;
                       Navigator.pop(ctx);
                       if (editing != null) {
                         await widget.onUpdate(editing.id, rec);
                       } else {
                         await widget.onAdd(rec);
                       }
+                      finish();
                     },
                     icon: const Icon(Icons.check_rounded),
                     label: Text(editing != null
@@ -3230,7 +3593,10 @@ class _DailyTabState extends State<DailyTab> {
           );
         },
       ),
-    );
+    ).then((_) {
+      if (!saving && !done.isCompleted) done.complete(false);
+    });
+    return done.future;
   }
 
   @override
@@ -3243,7 +3609,15 @@ class _DailyTabState extends State<DailyTab> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('A2R Team • اليومية'),
+        title: const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('A2R Team • اليومية'),
+            Text('الإصدار $kAppVersion',
+                style: TextStyle(fontSize: 11, color: Colors.white54)),
+          ],
+        ),
         actions: [
           IconButton(
             tooltip: 'نسخ ملخص واتساب',
@@ -3253,7 +3627,7 @@ class _DailyTabState extends State<DailyTab> {
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: _openAddDialog,
+        onPressed: () => _openAddDialog(),
         backgroundColor: const Color(0xFF22C55E),
         foregroundColor: Colors.black,
         icon: const Icon(Icons.add_rounded),
@@ -3377,14 +3751,15 @@ class _DailyTabState extends State<DailyTab> {
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: const Color(0xFF38BDF8)),
               ),
-              child: const Row(
+              child: Row(
                 children: [
-                  Icon(Icons.info_outline, color: Color(0xFF38BDF8), size: 18),
-                  SizedBox(width: 8),
+                  const Icon(Icons.info_outline,
+                      color: Color(0xFF38BDF8), size: 18),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'قاعدة السبت: مجمع خدمات مصر إجازة رسمية، وأحمد سعيد متواجد في أبيس (+1).',
-                      style: TextStyle(fontSize: 12),
+                      'قاعدة السبت: مجمع خدمات مصر إجازة رسمية، و${shortName(currentRules.saturdayAbisName)} متواجد في أبيس (+1).',
+                      style: const TextStyle(fontSize: 12),
                     ),
                   ),
                 ],
@@ -4070,7 +4445,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
                       k == currentRules.bassemMostafaAltUnit;
                   if (!okSpot) {
                     widget.onNotify(
-                        'تنبيه: باسم مصطفى أماكنه المنتزه ومنفذ الميناء (العجمي في أضيق الحدود) — النقل لمكان تاني للضرورة فقط',
+                        'تنبيه: ${shortName(currentRules.bassemMostafa)} أماكنه ${currentRules.bassemMostafaUnit} و${currentRules.bassemMostafaAltUnit} (العجمي في أضيق الحدود) — النقل لمكان تاني للضرورة فقط',
                         isError: true);
                   }
                 }
@@ -4166,9 +4541,15 @@ class _WeeklyTabState extends State<WeeklyTab> {
                     await widget.onUpdateJokers(weekKey, _generateSmartWeek());
                   }),
                   icon: const Icon(Icons.swap_horiz_rounded),
-                  label: Text(widget.rotationSwapped
-                      ? 'التناوب: زكريا (برج) / أ.مصطفى (أبيس)'
-                      : 'التناوب: زكريا (أبيس) / أ.مصطفى (برج)'),
+                  label: Builder(builder: (_) {
+                    final z = shortName(currentRules.zakaria);
+                    final p = currentRules.partners.isEmpty
+                        ? 'شريكه'
+                        : shortName(currentRules.partners.first);
+                    return Text(widget.rotationSwapped
+                        ? 'التناوب: $z (برج) / $p (أبيس)'
+                        : 'التناوب: $z (أبيس) / $p (برج)');
+                  }),
                 ),
                 OutlinedButton.icon(
                   onPressed: () => _confirmRegenerate(() =>
@@ -5080,6 +5461,19 @@ class _TeamTabState extends State<TeamTab> {
                     casualBalance: cas,
                   ));
                 } else {
+                  final oldShort = shortName(emp.name);
+                  final newShort = shortName(nameCtrl.text.trim());
+                  if (!sameShort(oldShort, newShort)) {
+                    // تغيير الاسم: السجلات والقواعد بتتنقل للاسم الجديد
+                    for (final r in widget.records) {
+                      if (r.employeeId == emp.id) r.employeeName = newShort;
+                      if (r.coveredBy.isNotEmpty &&
+                          sameShort(r.coveredBy, oldShort)) {
+                        r.coveredBy = newShort;
+                      }
+                    }
+                    currentRules.renamePerson(oldShort, newShort);
+                  }
                   emp.name = nameCtrl.text.trim();
                   emp.unit = unitCtrl.text.trim();
                   emp.role = role;
@@ -5169,7 +5563,15 @@ class _TeamTabState extends State<TeamTab> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text('إدارة التيم (${widget.employees.length})'),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('إدارة التيم (${widget.employees.length})'),
+            const Text('الإصدار $kAppVersion',
+                style: TextStyle(fontSize: 11, color: Colors.white54)),
+          ],
+        ),
         actions: [
           IconButton(
             tooltip: 'قواعد التوزيع',
@@ -5597,6 +5999,34 @@ class _RulesScreenState extends State<RulesScreen> {
                 style: TextStyle(fontSize: 12),
               ),
             ),
+            Builder(builder: (_) {
+              final team = [...widget.jokerNames, ...widget.peopleNames];
+              final names = <String>{
+                r.jaber, r.mohamedAhmed, r.bassemMohamed, r.bassemMostafa,
+                r.zakaria, r.walid, r.saturdayAbisName,
+                ...r.ajamiChain, ...r.partners, ...r.companyJokers,
+              };
+              final missing = names
+                  .where((n) =>
+                      n.trim().isNotEmpty &&
+                      !team.any((t) => samePerson(t, n)))
+                  .toList();
+              if (missing.isEmpty) return const SizedBox.shrink();
+              return Container(
+                padding: const EdgeInsets.all(12),
+                margin: const EdgeInsets.only(bottom: 12),
+                decoration: BoxDecoration(
+                  color: Colors.redAccent.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.redAccent),
+                ),
+                child: Text(
+                  'أسماء في القواعد مش موجودة في التيم (القاعدة بتاعتهم مش هتشتغل): '
+                  '${missing.join('، ')}. اختار الاسم الصح من القايمة.',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              );
+            }),
             _section('شيت الجواكر للشركة',
                 'الشيت فيه ٤ جواكر بس زي القالب. رتّبهم هنا (لو فاضية بياخد أول ٤ في جدول الجواكر).',
                 [
@@ -5643,9 +6073,21 @@ class _RulesScreenState extends State<RulesScreen> {
                   _person('الجوكر الأول', r.zakaria, (v) => r.zakaria = v),
                   _ordered('شركاؤه في التناوب:', r.partners, jokers),
                 ]),
-            _section('المشرف', 'أبيس ٣ أيام (السبت والإثنين والأربع) ثابتة، والميناء مرة في الشهر.', [
-              _person('موظف خدمات مصر اللي بيبقى في أبيس يوم السبت',
-                  r.saturdayAbisName, (v) => r.saturdayAbisName = v),
+            _section(
+                'قاعدة السبت (خدمات مصر ← أبيس)',
+                'السبت مجمع خدمات مصر إجازة رسمية، والموظف ده بيكون في أبيس. '
+                    'وعلشان كده المشرف مبيروحش أبيس يوم السبت طول ما الموظف ده موجود، '
+                    'ولو غايب المشرف بيفضل في أبيس.',
+                [
+                  _person('موظف خدمات مصر اللي بيبقى في أبيس يوم السبت',
+                      r.saturdayAbisName, (v) => r.saturdayAbisName = v),
+                ]),
+            _section(
+                'المشرف',
+                'ثابت: أبيس ٣ أيام (السبت والإثنين والأربع)، والميناء مرة في الشهر، '
+                    'ولو ${shortName(r.mohamedAhmed)} برة أبيس المشرف بيروح أبيس، '
+                    'ومبيروحش محرم بك يوم ما ${shortName(r.bassemMohamed)} فيها.',
+                [
               _ordered('وحدات ميتجمعش منها أكتر من واحدة في الأسبوع (يوم الأحد):',
                   r.supExclusive, baseUnitNames),
               _ordered('الوحدات المرنة (التلات والخميس):', r.supFlex,
