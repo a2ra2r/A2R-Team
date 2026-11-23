@@ -63,7 +63,7 @@ jobs:
 
       - name: Build Release APK
         run: |
-          flutter build apk --release
+          flutter build apk --release --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=1.0.${{ github.run_number }}
           cp build/app/outputs/flutter-apk/app-release.apk A2R-Team.apk
 
       - name: Publish to GitHub Releases
