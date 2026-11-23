@@ -1,0 +1,74 @@
+name: Build A2R Team APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          # نسخة فلاتر متثبتة (نفس اللي اتجرب عليها الكود) عشان البناء ميتكسرش فجأة
+          flutter-version: '3.50.0'
+          channel: 'stable'
+          cache: true
+
+      - name: Initialize Flutter Project & Generate pubspec.yaml
+        run: |
+          flutter create --org com.a2r --project-name a2r_team temp_app
+          cp -r temp_app/android ./android
+          rm -rf temp_app
+          mkdir -p lib assets
+          cp main.dart lib/main.dart
+          if [ -f "جوكر.xlsx" ]; then cp "جوكر.xlsx" assets/joker.xlsx; fi
+          if [ -f "مشرف.xlsx" ]; then cp "مشرف.xlsx" assets/supervisor.xlsx; fi
+          if [ -f "ManPower.xlsx" ]; then cp "ManPower.xlsx" assets/manpower.xlsx; fi
+          echo "bmFtZTogYTJyX3RlYW0KZGVzY3JpcHRpb246IEEyUiBUZWFtIC0gVmFjYXRpb24sIEpva2VyICYgU3VwZXJ2aXNvciBNYW5hZ2VyCnB1Ymxpc2hfdG86ICdub25lJwp2ZXJzaW9uOiAyLjAuMCsyCgplbnZpcm9ubWVudDoKICBzZGs6ICc+PTMuMi4wIDw0LjAuMCcKCiMg2KfZhNmG2LPYriDZhdiq2KvYqNiq2Kkg2KjYp9mE2LjYqNi3INi52LTYp9mGINij2Yog2KrYrdiv2YrYqyDZhdmGINio2LHZkdmHINmF2YrZg9iz2LHYtCDYp9mE2KjZhtin2KEg2YHYrNij2KkKZGVwZW5kZW5jaWVzOgogIGZsdXR0ZXI6CiAgICBzZGs6IGZsdXR0ZXIKICBzaGFyZWRfcHJlZmVyZW5jZXM6IDIuNS42CiAgZXhjZWw6IDQuMC42CiAgYXJjaGl2ZTogMy42LjEKICB4bWw6IDYuNi4xCiAgcGF0aF9wcm92aWRlcjogMi4xLjYKICBwZXJtaXNzaW9uX2hhbmRsZXI6IDExLjQuMAogIHNoYXJlX3BsdXM6IDEwLjEuNAogIG9wZW5fZmlsZXg6IDQuNy4wCgojINmG2YHYsyDYp9mE2YTZiiDZgdmKINiq2LfYqNmK2YIgQTJSOiDZhtiz2K4g2KPZhtiv2LHZiNmK2K8g2YXZhiDYutmK2LEgSk5JIChKTkkg2KjZiti52YXZhCBDbGFzc05vdEZvdW5kRXhjZXB0aW9uINi52YTZiSDYqNi52LYg2KfZhNij2KzZh9iy2KkpCmRlcGVuZGVuY3lfb3ZlcnJpZGVzOgogIHBhdGhfcHJvdmlkZXJfYW5kcm9pZDogMi4yLjIzCiAgc2hhcmVkX3ByZWZlcmVuY2VzX2FuZHJvaWQ6IDIuNC4yMwoKZGV2X2RlcGVuZGVuY2llczoKICBmbHV0dGVyX3Rlc3Q6CiAgICBzZGs6IGZsdXR0ZXIKICBmbHV0dGVyX2xhdW5jaGVyX2ljb25zOiAwLjE0LjQKCmZsdXR0ZXJfbGF1bmNoZXJfaWNvbnM6CiAgYW5kcm9pZDogdHJ1ZQogIGlvczogZmFsc2UKICBpbWFnZV9wYXRoOiAiYXBwX2ljb24ucG5nIgogIGFkYXB0aXZlX2ljb25fYmFja2dyb3VuZDogIiMyQTNCNDUiCiAgYWRhcHRpdmVfaWNvbl9mb3JlZ3JvdW5kOiAiYXBwX2ljb24ucG5nIgoKZmx1dHRlcjoKICB1c2VzLW1hdGVyaWFsLWRlc2lnbjogdHJ1ZQogIGFzc2V0czoKICAgIC0gYXNzZXRzLwo=" | base64 -d > pubspec.yaml
+
+      - name: Configure Android App Name & Permissions
+        run: |
+          sed -i 's/android:label="a2r_team"/android:label="A2R Team"/g' android/app/src/main/AndroidManifest.xml
+          sed -i '/<application/i \    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>\n    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>' android/app/src/main/AndroidManifest.xml
+
+      - name: Install Dependencies
+        run: |
+          flutter pub get
+          echo "--- JNI deps (لازم تكون فاضية) ---"
+          flutter pub deps --style=compact | grep -i "jni" || echo "no jni"
+
+      - name: Analyze (يوقف البناء لو في خطأ في الكود)
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings lib/main.dart
+
+      - name: Generate App Icon
+        run: |
+          if [ -f "app_icon.png" ]; then
+            dart run flutter_launcher_icons
+          fi
+
+      - name: Build Release APK
+        run: |
+          flutter build apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk A2R-Team.apk
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: A2R Team v1.0.${{ github.run_number }}
+          files: A2R-Team.apk
