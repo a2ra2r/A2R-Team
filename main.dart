@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -329,20 +330,7 @@ Future<Directory> getA2RDirectory({bool requestPermissions = true}) async {
   return fallback;
 }
 
-Future<xls.Excel> loadTemplateExcel(String assetPath) async {
-  try {
-    final data = await rootBundle.load(assetPath);
-    final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-    return xls.Excel.decodeBytes(bytes);
-  } catch (_) {
-    return xls.Excel.createExcel();
-  }
-}
 
-xls.Sheet getFirstSheet(xls.Excel ex) {
-  final name = ex.getDefaultSheet() ?? ex.tables.keys.first;
-  return ex[name];
-}
 
 String colIndexToLetters(int col1Based) {
   int n = col1Based;
@@ -779,22 +767,183 @@ String fullUnitNameForManPower(String rawUnit) {
   return 'وحدة مرور $trimmed';
 }
 
+// ==================== DISTRIBUTION RULES (قواعد التوزيع) ====================
+
+/// قواعد التوزيع اللي ممكن تتعدل من شاشة «قواعد التوزيع» من غير تعديل الكود.
+/// القيم الافتراضية هي نفس القواعد القديمة بالظبط (متجربة باختبار مقارنة على سنتين).
+/// اللي بيتعدل: مين ماسك كل دور، ترتيب البدلاء، وحدات التغطية، ووحدات المشرف.
+/// اللي ثابت في الكود: شكل القواعد نفسها (التناوب، أبيس ٣ أيام للمشرف، الميناء مرة في الشهر...).
+class TeamRules {
+  // جوكر العجمي المثبت (أحمد جابر)
+  String jaber;
+  String jaberUnit;
+  String jaberAltUnit;
+  List<String> ajamiChain;
+  // جوكر أبيس (محمد أحمد) ووحدات تغطيته وقت الإجازة فقط
+  String mohamedAhmed;
+  String mohamedBase;
+  List<String> mohamedCovers;
+  // جوكر محرم بك/المنتزه (باسم محمد) ووحدات تغطيته وقت الإجازة فقط
+  String bassemMohamed;
+  List<String> bassemCovers;
+  // جوكر المنتزه (باسم مصطفى)
+  String bassemMostafa;
+  String bassemMostafaUnit;
+  String bassemMostafaAltUnit;
+  // التناوب أبيس/برج العرب
+  String zakaria;
+  List<String> partners;
+  // أساسي محرم بك اللي باسم محمد مربوط بيه (أحمد وليد)
+  String walid;
+  // موظف خدمات مصر اللي بيكون في أبيس يوم السبت (أحمد سعيد)
+  String saturdayAbisName;
+  // المشرف: الوحدات اللي ميتجمعش منها أكتر من واحدة في الأسبوع، والوحدات المرنة
+  List<String> supExclusive;
+  List<String> supFlex;
+  // جواكر شيت الشركة (٤ بالظبط زي القالب). فاضية = أول ٤ في جدول الجواكر.
+  List<String> companyJokers;
+
+  TeamRules({
+    this.jaber = 'احمد جابر',
+    this.jaberUnit = 'العجمي',
+    this.jaberAltUnit = 'برج العرب',
+    List<String>? ajamiChain,
+    this.mohamedAhmed = 'محمد احمد',
+    this.mohamedBase = 'أبيس',
+    List<String>? mohamedCovers,
+    this.bassemMohamed = 'باسم محمد',
+    List<String>? bassemCovers,
+    this.bassemMostafa = 'باسم مصطفي',
+    this.bassemMostafaUnit = 'المنتزه',
+    this.bassemMostafaAltUnit = 'منفذ ميناء إسكندرية',
+    this.zakaria = 'محمد زكريا',
+    List<String>? partners,
+    this.walid = 'احمد وليد',
+    this.saturdayAbisName = 'احمد سعيد',
+    List<String>? supExclusive,
+    List<String>? supFlex,
+    List<String>? companyJokers,
+  })  : ajamiChain =
+            ajamiChain ?? ['محمد زكريا', 'احمد مصطفي', 'احمد فريد'],
+        mohamedCovers = mohamedCovers ?? ['مصطفى كامل', 'مجمع خدمات مصر'],
+        bassemCovers = bassemCovers ?? ['القباري', 'مديرية الأمن'],
+        partners = partners ?? ['احمد مصطفي', 'احمد فريد'],
+        supExclusive =
+            supExclusive ?? List<String>.from(mutuallyExclusiveSupervisorUnits),
+        supFlex = supFlex ?? ['محرم بك', 'مجمع خدمات مصر', 'مصطفى كامل'],
+        companyJokers = companyJokers ??
+            ['احمد جابر', 'محمد احمد', 'باسم محمد', 'باسم مصطفي'];
+
+  Map<String, dynamic> toJson() => {
+        'jaber': jaber,
+        'jaberUnit': jaberUnit,
+        'jaberAltUnit': jaberAltUnit,
+        'ajamiChain': ajamiChain,
+        'mohamedAhmed': mohamedAhmed,
+        'mohamedBase': mohamedBase,
+        'mohamedCovers': mohamedCovers,
+        'bassemMohamed': bassemMohamed,
+        'bassemCovers': bassemCovers,
+        'bassemMostafa': bassemMostafa,
+        'bassemMostafaUnit': bassemMostafaUnit,
+        'bassemMostafaAltUnit': bassemMostafaAltUnit,
+        'zakaria': zakaria,
+        'partners': partners,
+        'walid': walid,
+        'saturdayAbisName': saturdayAbisName,
+        'supExclusive': supExclusive,
+        'supFlex': supFlex,
+        'companyJokers': companyJokers,
+      };
+
+  factory TeamRules.fromJson(Map<String, dynamic>? j) {
+    final d = TeamRules();
+    if (j == null) return d;
+    String s(String k, String def) {
+      final v = j[k];
+      return (v is String && v.trim().isNotEmpty) ? v.trim() : def;
+    }
+
+    List<String> l(String k, List<String> def) {
+      final v = j[k];
+      if (v is List) {
+        return v.map((e) => '$e'.trim()).where((e) => e.isNotEmpty).toList();
+      }
+      return def;
+    }
+
+    return TeamRules(
+      jaber: s('jaber', d.jaber),
+      jaberUnit: s('jaberUnit', d.jaberUnit),
+      jaberAltUnit: s('jaberAltUnit', d.jaberAltUnit),
+      ajamiChain: l('ajamiChain', d.ajamiChain),
+      mohamedAhmed: s('mohamedAhmed', d.mohamedAhmed),
+      mohamedBase: s('mohamedBase', d.mohamedBase),
+      mohamedCovers: l('mohamedCovers', d.mohamedCovers),
+      bassemMohamed: s('bassemMohamed', d.bassemMohamed),
+      bassemCovers: l('bassemCovers', d.bassemCovers),
+      bassemMostafa: s('bassemMostafa', d.bassemMostafa),
+      bassemMostafaUnit: s('bassemMostafaUnit', d.bassemMostafaUnit),
+      bassemMostafaAltUnit: s('bassemMostafaAltUnit', d.bassemMostafaAltUnit),
+      zakaria: s('zakaria', d.zakaria),
+      partners: l('partners', d.partners),
+      walid: s('walid', d.walid),
+      saturdayAbisName: s('saturdayAbisName', d.saturdayAbisName),
+      supExclusive: l('supExclusive', d.supExclusive),
+      supFlex: l('supFlex', d.supFlex),
+      companyJokers: l('companyJokers', d.companyJokers),
+    );
+  }
+
+  TeamRules copy() => TeamRules.fromJson(
+      jsonDecode(jsonEncode(toJson())) as Map<String, dynamic>);
+}
+
+/// القواعد الحالية للتطبيق (بتتحمل من التخزين عند الفتح).
+TeamRules currentRules = TeamRules();
+
+/// مقارنة اسم بدور في القواعد (بنفس طريقة المقارنة القديمة).
+bool sameShort(String a, String b) =>
+    normalizeAr(shortName(a)) == normalizeAr(shortName(b));
+
+/// جواكر شيت الشركة: ٤ بالظبط زي القالب.
+/// لو محدد في القواعد ناخدهم بالترتيب (اللي موجود منهم في الجدول)، وإلا أول ٤.
+List<String> companySheetJokers(List<String> jokerNames, TeamRules rules) {
+  final picked = <String>[];
+  for (final want in rules.companyJokers) {
+    for (final n in jokerNames) {
+      if (sameShort(n, want) && !picked.contains(n)) {
+        picked.add(n);
+        break;
+      }
+    }
+    if (picked.length == 4) break;
+  }
+  if (picked.isEmpty) return jokerNames.take(4).toList();
+  return picked;
+}
+
+// ==================== SMART JOKER ENGINE ====================
+
 /// يحسب توزيع الجواكر الذكي ليوم واحد بناءً على قواعد الثبات والتغطية:
 /// - كل جوكر ثابت في مكان واحد طول الأسبوع (ممنوع يوم هنا ويوم هناك)
 /// - التغطية أولى من الثبات: إجازة في وحدة تسحب الجوكر المخصص لها
-/// - أحمد جابر مثبت في العجمي وباسم مصطفى مثبت في المنتزه لحد تعيين أساسي تاني
+/// - جوكر العجمي (أحمد جابر) وجوكر المنتزه (باسم مصطفى) مثبتين لحد تعيين أساسي تاني
 /// - باسم محمد مرتبط بتواجد أحمد وليد في محرم بك: وليد غايب ← باسم مكانه
 /// - القباري ومديرية الأمن لباسم محمد تغطية إجازة فقط
 /// - خدمات مصر ومصطفى كامل لمحمد أحمد تغطية إجازة فقط
-/// - إجازة أحمد جابر: البديل في العجمي زكريا ثم أحمد مصطفى/فريد ثم أي جوكر فاضي
+/// - إجازة جوكر العجمي: البدلاء بالترتيب ثم أي جوكر فاضي
 /// - جوكر بدون أماكن أساسية = احتياطي، لا يتحرك إلا كتغطية
+/// (الأسماء والوحدات بتيجي من [TeamRules] — الافتراضي = القواعد القديمة بالظبط)
 Map<String, String> buildSmartDayJokerMap({
   required DateTime dt,
   required List<String> jokerNames,
   required List<Employee> employees,
   required List<DailyRecord> records,
   required bool rotationSwapped,
+  TeamRules? rules,
 }) {
+  final R = rules ?? currentRules;
   final iso = formatDateIso(dt);
   final dayRecs = records.where((r) => r.date == iso).toList();
   final sat = getNearestSaturday(dt);
@@ -806,11 +955,6 @@ Map<String, String> buildSmartDayJokerMap({
 
   final borgHasLeave = unitHasLeave('برج العرب');
   final abisHasLeave = unitHasLeave('أبيس');
-  final qabariHasLeave = unitHasLeave('القباري');
-  final amnHasLeave = unitHasLeave('مديرية الأمن');
-  final mustafaHasLeave = unitHasLeave('مصطفى كامل');
-  final khadamatHasLeave = unitHasLeave('مجمع خدمات مصر') &&
-      dt.weekday != DateTime.saturday; // خدمات مصر مغلقة يوم السبت
 
   // هل الجوكر مشغول؟ (إجازة أو تكليف أو مغطي حدًا)
   bool isBusy(String name) {
@@ -822,37 +966,31 @@ Map<String, String> buildSmartDayJokerMap({
             normalizeAr(shortName(r.coveredBy)) == nNorm));
   }
 
-  bool isZakariaName(String n) =>
-      normalizeAr(shortName(n)) == normalizeAr('محمد زكريا');
-  bool isPartnerName(String n) {
-    final n2 = normalizeAr(shortName(n));
-    return n2 == normalizeAr('احمد مصطفي') || n2 == normalizeAr('احمد فريد');
-  }
+  bool isZakariaName(String n) => sameShort(n, R.zakaria);
+  bool isPartnerName(String n) => R.partners.any((p) => sameShort(n, p));
 
   final zakariaUnit = rotationSwapped ? 'برج العرب' : 'أبيس';
   final partnerUnit = rotationSwapped ? 'أبيس' : 'برج العرب';
 
-  // إجازة أحمد جابر ← سلسلة البدلاء في العجمي: زكريا ثم أ.مصطفى/فريد ثم أي جوكر فاضي
+  // إجازة جوكر العجمي ← سلسلة البدلاء بالترتيب ثم أي جوكر فاضي
   final jaberLeave = dayRecs.any((r) =>
-      normalizeAr(shortName(r.employeeName)) == normalizeAr('احمد جابر') &&
-      isLeaveType(r.type));
+      sameShort(r.employeeName, R.jaber) && isLeaveType(r.type));
   String? ajamiCoverNorm;
   if (jaberLeave) {
-    for (final cand in ['محمد زكريا', 'احمد مصطفي', 'احمد فريد']) {
-      final present =
-          jokerNames.any((n) => normalizeAr(shortName(n)) == normalizeAr(cand));
+    for (final cand in R.ajamiChain) {
+      final present = jokerNames.any((n) => sameShort(n, cand));
       // لو البرج فيها إجازة فزكريا وشريكه رايحين لها — نعدّيهم في السلسلة
       final takenByBorg =
           borgHasLeave && (isZakariaName(cand) || isPartnerName(cand));
       if (present && !isBusy(cand) && !takenByBorg) {
-        ajamiCoverNorm = normalizeAr(cand);
+        ajamiCoverNorm = normalizeAr(shortName(cand));
         break;
       }
     }
     if (ajamiCoverNorm == null) {
       for (final n in jokerNames) {
         final nNorm = normalizeAr(shortName(n));
-        if (nNorm == normalizeAr('احمد جابر')) continue;
+        if (sameShort(n, R.jaber)) continue;
         if (borgHasLeave && (isZakariaName(n) || isPartnerName(n))) continue;
         if (!isBusy(n)) {
           ajamiCoverNorm = nNorm;
@@ -866,31 +1004,31 @@ Map<String, String> buildSmartDayJokerMap({
   int basicsIn(String unitKey) => employees
       .where((e) => e.role == 'أساسي' && matchUnitKeyGlobal(e.unit) == unitKey)
       .length;
-  final jaberPinned = basicsIn('العجمي') < 2;
-  final bassemMostafaPinned = basicsIn('المنتزه') < 2;
+  final jaberPinned = basicsIn(R.jaberUnit) < 2;
+  final bassemMostafaPinned = basicsIn(R.bassemMostafaUnit) < 2;
 
   /// المكان الأساسي الثابت للجوكر (طول الأسبوع — التحرك للتغطية فقط).
   String baseFor(String name) {
-    final n = normalizeAr(shortName(name));
-    if (n == normalizeAr('احمد جابر')) {
+    if (sameShort(name, R.jaber)) {
       // بعد تعيين أساسي تاني في العجمي يثبت في البرج
-      return jaberPinned ? 'العجمي' : 'برج العرب';
+      return jaberPinned ? R.jaberUnit : R.jaberAltUnit;
     }
-    if (n == normalizeAr('محمد احمد')) return 'أبيس';
-    if (n == normalizeAr('باسم محمد')) {
+    if (sameShort(name, R.mohamedAhmed)) return R.mohamedBase;
+    if (sameShort(name, R.bassemMohamed)) {
       // المنتزه يومين بالتناوب "أسبوع وأسبوع": (السبت+الخميس) ثم (الأحد+الأربع)
       // مرساة: أسبوع ٢٨ نوفمبر ٢٠٢٦ = النمط الأول (السبت+الخميس)
       final weekNum = sat.difference(DateTime(2026, 11, 28)).inDays ~/ 7;
       final montazaDays = weekNum % 2 != 0 ? const [1, 4] : const [0, 5];
       return montazaDays.contains(dayIdx) ? 'المنتزه' : 'محرم بك';
     }
-    if (n == normalizeAr('باسم مصطفي')) {
+    if (sameShort(name, R.bassemMostafa)) {
       // بعد تعيين حد مكانه في المنتزه يروح منفذ الميناء (والعجمي في أضيق الحدود)
-      return bassemMostafaPinned ? 'المنتزه' : 'منفذ ميناء إسكندرية';
+      return bassemMostafaPinned ? R.bassemMostafaUnit : R.bassemMostafaAltUnit;
     }
-    if (isZakariaName(n)) return zakariaUnit;
-    if (isPartnerName(n)) return partnerUnit;
-    if (n == normalizeAr('احمد وليد')) return 'محرم بك';
+    if (isZakariaName(name)) return zakariaUnit;
+    if (isPartnerName(name)) return partnerUnit;
+    if (sameShort(name, R.walid)) return 'محرم بك';
+    final n = normalizeAr(shortName(name));
     final empMatch =
         employees.where((e) => normalizeAr(shortName(e.name)) == n).toList();
     if (empMatch.isNotEmpty) {
@@ -904,15 +1042,22 @@ Map<String, String> buildSmartDayJokerMap({
     return 'احتياطي';
   }
 
+  String? firstCoverWithLeave(List<String> units) {
+    for (final u in units) {
+      // خدمات مصر مغلقة يوم السبت
+      if (u == 'مجمع خدمات مصر' && dt.weekday == DateTime.saturday) continue;
+      if (unitHasLeave(u)) return u;
+    }
+    return null;
+  }
+
   String statusFor(String name, String defaultUnit) {
     final nNorm = normalizeAr(shortName(name));
-
     // 1. لو الفرد نفسه إجازة
     final foundLeave = dayRecs.where((r) =>
         normalizeAr(shortName(r.employeeName)) == nNorm &&
         isLeaveType(r.type));
     if (foundLeave.isNotEmpty) return 'إجازة';
-
     // 2. لو الفرد عليه تكليف مباشر في اليومية
     final foundTask = dayRecs.where((r) =>
         normalizeAr(shortName(r.employeeName)) == nNorm &&
@@ -923,7 +1068,6 @@ Map<String, String> buildSmartDayJokerMap({
       final sub = tRec.penaltyReason.isNotEmpty ? tRec.penaltyReason : 'تغطية';
       return '$u ($sub)';
     }
-
     // 3. لو الفرد متسجل تغطية لحد في اليومية
     final cov = dayRecs.where((r) =>
         r.coveredBy.isNotEmpty &&
@@ -932,12 +1076,10 @@ Map<String, String> buildSmartDayJokerMap({
       final u = matchUnitKeyGlobal(cov.first.unit) ?? cov.first.unit;
       return '$u (تغطية)';
     }
-
-    // 4. بديل أحمد جابر في العجمي
+    // 4. بديل جوكر العجمي
     if (ajamiCoverNorm != null && nNorm == ajamiCoverNorm) {
-      return 'العجمي (تغطية)';
+      return '${R.jaberUnit} (تغطية)';
     }
-
     // 5. قاعدة التناوب: لو البرج فيها إجازة، زكريا وشريكه الاتنين في البرج
     if (isZakariaName(nNorm) || isPartnerName(nNorm)) {
       if (borgHasLeave) {
@@ -945,21 +1087,18 @@ Map<String, String> buildSmartDayJokerMap({
       }
       return defaultUnit;
     }
-
-    // 7. باسم محمد: القباري ومديرية الأمن تغطية إجازة فقط
-    if (nNorm == normalizeAr('باسم محمد')) {
-      if (qabariHasLeave) return 'القباري (تغطية)';
-      if (amnHasLeave) return 'مديرية الأمن (تغطية)';
+    // 7. باسم محمد: وحدات تغطيته وقت الإجازة فقط
+    if (sameShort(nNorm, R.bassemMohamed)) {
+      final u = firstCoverWithLeave(R.bassemCovers);
+      if (u != null) return '$u (تغطية)';
       return defaultUnit;
     }
-
-    // 8. محمد أحمد: خدمات مصر ومصطفى كامل تغطية إجازة فقط
-    if (nNorm == normalizeAr('محمد احمد')) {
-      if (mustafaHasLeave) return 'مصطفى كامل (تغطية)';
-      if (khadamatHasLeave) return 'مجمع خدمات مصر (تغطية)';
+    // 8. محمد أحمد: وحدات تغطيته وقت الإجازة فقط
+    if (sameShort(nNorm, R.mohamedAhmed)) {
+      final u = firstCoverWithLeave(R.mohamedCovers);
+      if (u != null) return '$u (تغطية)';
       return defaultUnit;
     }
-
     return defaultUnit;
   }
 
@@ -972,21 +1111,19 @@ Map<String, String> buildSmartDayJokerMap({
   String? walidKey;
   String? bassemKey;
   for (final k in dayMap.keys) {
-    if (normalizeAr(shortName(k)) == normalizeAr('احمد وليد')) walidKey = k;
-    if (normalizeAr(shortName(k)) == normalizeAr('باسم محمد')) bassemKey = k;
+    if (sameShort(k, R.walid)) walidKey = k;
+    if (sameShort(k, R.bassemMohamed)) bassemKey = k;
   }
+
   // أحمد وليد يروح أبيس لو زكريا وشريكه الاتنين في البرج أو العجمي، أو أبيس نفسها فيها إجازة
   if (walidKey != null) {
     final curW = dayMap[walidKey] ?? '';
     if (curW == 'محرم بك' || curW == 'احتياطي') {
       var needAbisCover = abisHasLeave;
       if (!needAbisCover) {
-        final pair = dayMap.keys.where((k) {
-          final n = normalizeAr(shortName(k));
-          return n == normalizeAr('محمد زكريا') ||
-              n == normalizeAr('احمد مصطفي') ||
-              n == normalizeAr('احمد فريد');
-        }).toList();
+        final pair = dayMap.keys
+            .where((k) => isZakariaName(k) || isPartnerName(k))
+            .toList();
         if (pair.isNotEmpty) {
           needAbisCover = pair.every((k) {
             final u = matchUnitKeyGlobal(dayMap[k] ?? '');
@@ -1015,6 +1152,488 @@ Map<String, String> buildSmartDayJokerMap({
   return dayMap;
 }
 
+
+// ==================== SUPERVISOR ENGINE ====================
+
+class SupervisorPlan {
+  final List<SupervisorMove> moves;
+  final int nextSeed;
+  SupervisorPlan(this.moves, this.nextSeed);
+}
+
+/// توزيع ذكي تلقائي لخط سير المشرف حسب كل القواعد (نفس الخوارزمية القديمة بالظبط).
+SupervisorPlan buildSmartSupervisorWeek({
+  required DateTime weekStart,
+  required Map<String, List<SupervisorMove>> weeklySupervisors,
+  required int seed,
+  required List<String> jokerNames,
+  required List<Employee> employees,
+  required List<DailyRecord> records,
+  required bool rotationSwapped,
+  required String supervisorName,
+  TeamRules? rules,
+}) {
+  final R = rules ?? currentRules;
+  var supSeed = seed;
+  final weekKey = formatDateIso(weekStart);
+  final currentMonth = weekStart.month;
+  final currentYear = weekStart.year;
+
+  // هل منفذ ميناء إسكندرية اتزار هذا الشهر في أسابيع أخرى؟
+  bool portVisitedThisMonth = false;
+  final prevWeekKey =
+      formatDateIso(weekStart.subtract(const Duration(days: 7)));
+  final prevUnits = <String>{};
+
+  weeklySupervisors.forEach((wk, list) {
+    if (wk == weekKey) return;
+    for (final m in list) {
+      final dt = DateTime.tryParse(m.date);
+      if (dt != null &&
+          dt.month == currentMonth &&
+          dt.year == currentYear &&
+          normalizeAr(m.unit).contains('منفذ')) {
+        portVisitedThisMonth = true;
+      }
+      if (wk == prevWeekKey) {
+        prevUnits.add(normalizeAr(m.unit));
+      }
+    }
+  });
+
+  // نختار وحدة واحدة فقط من الوحدات المتعارضة (بالتناوب مع تجنب وحدة الأسبوع اللي فات)
+  final exclusiveAll = R.supExclusive.isNotEmpty
+      ? R.supExclusive
+      : List<String>.from(mutuallyExclusiveSupervisorUnits);
+  final exclusiveCandidates =
+      exclusiveAll.where((u) => !prevUnits.contains(normalizeAr(u))).toList();
+  final chosenExclusive = exclusiveCandidates.isNotEmpty
+      ? exclusiveCandidates[supSeed % exclusiveCandidates.length]
+      : exclusiveAll[supSeed % exclusiveAll.length];
+
+  // الوحدات المرنة المتاحة للـ 2 يوم التانيين
+  final flexPool = <String>[...R.supFlex];
+  if (!portVisitedThisMonth && (supSeed % 2 == 1)) {
+    flexPool.insert(0, 'منفذ ميناء إسكندرية');
+  }
+
+  // قواعد المشرف:
+  // (أ) ممنوع محرم بك يوم باسم محمد موجود فيها
+  // (ب) محمد أحمد خارج أبيس (تغطية أو إجازة) ← المشرف يكون في أبيس يومها
+  // (ج) السبت: المشرف ميروحش أبيس طول ما أحمد سعيد ومحمد أحمد الاتنين فيها
+  String jokerStatusOn(String shortN, DateTime dt) {
+    final m = buildSmartDayJokerMap(
+      dt: dt,
+      jokerNames: jokerNames,
+      employees: employees,
+      records: records,
+      rotationSwapped: rotationSwapped,
+      rules: R,
+    );
+    for (final e in m.entries) {
+      if (sameShort(e.key, shortN)) return e.value;
+    }
+    return '';
+  }
+
+  bool isAbsentOn(String name, DateTime dt) {
+    final iso = formatDateIso(dt);
+    final n = normalizeAr(name);
+    return records.any((r) =>
+        r.date == iso &&
+        normalizeAr(r.employeeName).contains(n) &&
+        r.type != 'تكليف' &&
+        r.coveredBy.isEmpty);
+  }
+
+  final weekDates = List.generate(6, (d) => weekStart.add(Duration(days: d)));
+
+  bool moharamOkOn(DateTime dt) {
+    final st = jokerStatusOn(R.bassemMohamed, dt);
+    return !(st != 'إجازة' && matchUnitKeyGlobal(st) == 'محرم بك');
+  }
+
+  String pickFlex(Set<String> used, DateTime dt, int offset) {
+    for (var i = 0; i < flexPool.length; i++) {
+      final cand = flexPool[(supSeed + offset + i) % flexPool.length];
+      if (used.contains(cand)) continue;
+      if (normalizeAr(cand) == normalizeAr('محرم بك') && !moharamOkOn(dt)) {
+        continue;
+      }
+      return cand;
+    }
+    return 'أبيس';
+  }
+
+  final usedFlex = <String>{};
+  final u1 = pickFlex(usedFlex, weekDates[3], 0);
+  usedFlex.add(u1);
+  final u2 = pickFlex(usedFlex, weekDates[5], 1);
+  usedFlex.add(u2);
+  supSeed++;
+
+  // 3 أيام أبيس (السبت، الإثنين، الأربعاء) + 3 وحدات (الأحد، الثلاثاء، الخميس)
+  // خدمات مصر أبداً مش يوم السبت لأن السبت دايماً أبيس
+  final weekUnits = [
+    'أبيس', // السبت
+    chosenExclusive, // الأحد
+    'أبيس', // الإثنين
+    u1, // الثلاثاء
+    'أبيس', // الأربعاء
+    u2, // الخميس
+  ];
+
+  for (var d = 0; d < 6; d++) {
+    final dt = weekDates[d];
+    final mSt = jokerStatusOn(R.mohamedAhmed, dt);
+    final mUnit = matchUnitKeyGlobal(mSt);
+    final mohamedOutOfAbis =
+        mSt == 'إجازة' || (mUnit != '' && mUnit != 'أبيس');
+    final mohamedCoveringInAbis = mSt == 'أبيس (تغطية)';
+    // (ب)
+    if (mohamedOutOfAbis || mohamedCoveringInAbis) {
+      weekUnits[d] = 'أبيس';
+      continue;
+    }
+    // (ج)
+    if (dt.weekday == DateTime.saturday && weekUnits[d] == 'أبيس') {
+      final saidAbsent = isAbsentOn(R.saturdayAbisName, dt);
+      if (!saidAbsent) {
+        weekUnits[d] = pickFlex({'أبيس', ...weekUnits}, dt, d + 2);
+      }
+    }
+  }
+
+  final generated = List.generate(
+    6,
+    (d) => SupervisorMove(
+      date: formatDateIso(weekStart.add(Duration(days: d))),
+      supervisorName: supervisorName,
+      unit: weekUnits[d],
+      gov: 'الإسكندرية',
+    ),
+  );
+  return SupervisorPlan(generated, supSeed);
+}
+
+// ==================== COMPANY SHEETS (القوالب) ====================
+// الشيتات اللي بتروح الشركة: نفس القالب الأصلي بالظبط، بنملا الخانات بس.
+
+/// شيت الجواكر للشركة — ٤ جواكر بالظبط زي القالب.
+List<int> buildCompanyJokersSheetBytes({
+  required List<int> templateBytes,
+  required DateTime weekStart,
+  required Map<String, Map<String, String>> data,
+  required List<String> sheetJokers,
+}) {
+  final names = sheetJokers.take(4).toList();
+  final Map<int, String> headerUpdates = {};
+  for (int j = 0; j < names.length; j++) {
+    headerUpdates[j + 4] = names[j];
+  }
+
+  final Map<int, Map<int, dynamic>> cellUpdates = {};
+  for (int d = 0; d < 6; d++) {
+    final dt = weekStart.add(Duration(days: d));
+    final row = d + 2; // Excel 1-based: row 1 is header, row 2..7 are days
+    final rowMap = <int, dynamic>{
+      1: d + 1,
+      2: formatArabicDate(dt),
+      3: 'الإسكندرية',
+    };
+    for (int j = 0; j < names.length; j++) {
+      final name = names[j];
+      rowMap[j + 4] = data['$d']?[name] ?? '';
+    }
+    cellUpdates[row] = rowMap;
+  }
+
+  return patchXlsxTemplateBytes(
+    templateBytes,
+    cellUpdates,
+    headerUpdates: headerUpdates,
+    minCols: names.length + 3,
+    minRows: 7,
+  );
+}
+
+/// شيت المشرف للشركة — مشرف واحد، نفس القالب.
+List<int> buildSupervisorSheetBytes({
+  required List<int> templateBytes,
+  required DateTime weekStart,
+  required List<SupervisorMove> list,
+}) {
+  final Map<int, Map<int, dynamic>> cellUpdates = {};
+  for (int d = 0; d < list.length; d++) {
+    final dt = weekStart.add(Duration(days: d));
+    final row = d + 2;
+    cellUpdates[row] = {
+      1: d + 1,
+      2: formatArabicDate(dt),
+      3: shortName(list[d].supervisorName),
+      4: list[d].unit,
+      5: list[d].gov,
+    };
+  }
+  return patchXlsxTemplateBytes(
+    templateBytes,
+    cellUpdates,
+    minCols: 5,
+    minRows: list.length + 1,
+  );
+}
+
+/// شيت ManPower — نفس أعمدة القالب، بنملا بس:
+/// اعتيادي، عارضة، غياب، مرضي، جزاء إداري وسبب الجزاء.
+/// (التأخير وجزاءات التأخير والملاحظات بتفضل فاضية — ليها تطبيق الشركة)
+List<int> buildManPowerBytes({
+  required List<int> templateBytes,
+  required List<Employee> employees,
+  required List<DailyRecord> periodRecords,
+}) {
+  final Map<int, Map<int, dynamic>> cellUpdates = {};
+  for (int i = 0; i < employees.length; i++) {
+    final emp = employees[i];
+    final empRecs = periodRecords.where((r) => r.employeeId == emp.id).toList();
+    final annual = empRecs.where((r) => r.type == 'اعتيادي').length;
+    final casual = empRecs.where((r) => r.type == 'عارضة').length;
+    final absent = empRecs.where((r) => r.type == 'غياب').length;
+    final sick = empRecs.where((r) => r.type == 'مرضي').length;
+    final adminPen = empRecs.where((r) => r.type == 'جزاء إداري').length;
+    final reasons = empRecs
+        .where((r) => r.type == 'جزاء إداري')
+        .map((r) => r.penaltyReason.trim())
+        .where((e) => e.isNotEmpty)
+        .join(' / ');
+
+    final row = i + 2;
+    cellUpdates[row] = {
+      1: i + 1,
+      2: emp.name,
+      3: fullUnitNameForManPower(emp.unit),
+      4: emp.gov,
+      5: annual,
+      6: casual,
+      7: absent,
+      8: sick,
+      9: '',
+      10: '',
+      11: adminPen,
+      12: reasons,
+      13: '',
+    };
+  }
+  return patchXlsxTemplateBytes(
+    templateBytes,
+    cellUpdates,
+    minCols: 13,
+    minRows: employees.length + 1,
+  );
+}
+
+
+// ==================== BACKUPS (النسخ الاحتياطي) ====================
+// كل تحديث للتطبيق = مسح وتسطيب من جديد = البيانات اللي جوه التطبيق بتتمسح.
+// عشان كده بنحفظ نسخة تلقائية في فولدر «A2R Team/Backups» على الموبايل نفسه،
+// والفولدر ده بيفضل موجود بعد مسح التطبيق.
+
+const String kBackupsFolder = 'Backups';
+const String kAutoPrefix = 'A2R_Team_Auto_';
+const String kBeforeRestorePrefix = 'A2R_Team_BeforeRestore_';
+const String kManualBackupName = 'A2R_Team_Backup.json';
+const int kKeepAutoBackups = 14;
+const int kKeepSafetyBackups = 5;
+
+/// رقم مميز لكل تسطيبة — عشان نسخة النهارده من التسطيبة القديمة متتمسحش
+/// لو التطبيق اتسطّب من جديد في نفس اليوم.
+String currentInstallId = '';
+
+/// شكل ملف النسخة الاحتياطية — نفس المفاتيح القديمة (متوافق في الاتجاهين)
+/// + savedAt و rules (النسخة القديمة من التطبيق بتتجاهلهم عادي).
+Map<String, dynamic> buildBackupPayload({
+  required bool rotationSwapped,
+  required int supSeed,
+  required List<Employee> employees,
+  required List<DailyRecord> records,
+  required Map<String, Map<String, Map<String, String>>> weeklyJokers,
+  required Map<String, List<SupervisorMove>> weeklySupervisors,
+  required TeamRules rules,
+}) =>
+    {
+      'rotationSwapped': rotationSwapped,
+      'supSeed': supSeed,
+      'employees': employees.map((e) => e.toJson()).toList(),
+      'records': records.map((e) => e.toJson()).toList(),
+      'weeklyJokers': weeklyJokers,
+      'weeklySupervisors': weeklySupervisors
+          .map((k, v) => MapEntry(k, v.map((e) => e.toJson()).toList())),
+      'rules': rules.toJson(),
+      'savedAt': DateTime.now().toIso8601String(),
+      'app': 'A2R Team',
+      'installId': currentInstallId,
+    };
+
+class BackupInfo {
+  final File file;
+  final DateTime when;
+  final int employees;
+  final int records;
+  final String kind; // تلقائي | يدوي | قبل الاسترجاع
+  BackupInfo(this.file, this.when, this.employees, this.records, this.kind);
+
+  String get label =>
+      '$kind • ${weekdayName(when)} ${formatArabicDate(when)} ${when.hour.toString().padLeft(2, '0')}:${when.minute.toString().padLeft(2, '0')}';
+}
+
+/// هل التطبيق يقدر يكتب في فولدر الموبايل المشترك؟ (لازم عشان النسخة تفضل بعد المسح)
+Future<bool> hasSharedStorageAccess() async {
+  if (!Platform.isAndroid) return true;
+  try {
+    if (await Permission.manageExternalStorage.isGranted) return true;
+    if (await Permission.storage.isGranted) {
+      // أندرويد 10 وأقدم: صلاحية التخزين العادية كفاية — نتأكد بالكتابة
+      final d = Directory('/storage/emulated/0/A2R Team');
+      if (!await d.exists()) await d.create(recursive: true);
+      final t = File('${d.path}/.a2r_write_test');
+      await t.writeAsString('ok');
+      await t.delete();
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+Future<Directory> getBackupsDirectory({bool requestPermissions = false}) async {
+  final dir = await getA2RDirectory(requestPermissions: requestPermissions);
+  final b = Directory('${dir.path}/$kBackupsFolder');
+  if (!await b.exists()) await b.create(recursive: true);
+  return b;
+}
+
+Future<BackupInfo?> readBackupInfo(File f) async {
+  try {
+    final raw = jsonDecode(await f.readAsString());
+    if (raw is! Map<String, dynamic>) return null;
+    final name = f.uri.pathSegments.last;
+    final kind = name.startsWith(kAutoPrefix)
+        ? 'تلقائي'
+        : name.startsWith(kBeforeRestorePrefix)
+            ? 'قبل الاسترجاع'
+            : 'يدوي';
+    final saved = DateTime.tryParse('${raw['savedAt'] ?? ''}') ??
+        (await f.lastModified());
+    return BackupInfo(
+      f,
+      saved,
+      (raw['employees'] as List?)?.length ?? 0,
+      (raw['records'] as List?)?.length ?? 0,
+      kind,
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
+/// كل النسخ الموجودة (التلقائية + اليدوية + نسخ الأمان)، الأحدث الأول.
+Future<List<BackupInfo>> listAllBackups() async {
+  final out = <BackupInfo>[];
+  try {
+    final dir = await getA2RDirectory(requestPermissions: false);
+    final manual = File('${dir.path}/$kManualBackupName');
+    if (await manual.exists()) {
+      final i = await readBackupInfo(manual);
+      if (i != null) out.add(i);
+    }
+    final b = Directory('${dir.path}/$kBackupsFolder');
+    if (await b.exists()) {
+      await for (final e in b.list()) {
+        if (e is File && e.path.toLowerCase().endsWith('.json')) {
+          final i = await readBackupInfo(e);
+          if (i != null) out.add(i);
+        }
+      }
+    }
+  } catch (_) {}
+  out.sort((a, b) => b.when.compareTo(a.when));
+  return out;
+}
+
+Future<void> _pruneBackups(Directory b, String prefix, int keep) async {
+  final files = <File>[];
+  await for (final e in b.list()) {
+    if (e is File && e.uri.pathSegments.last.startsWith(prefix)) files.add(e);
+  }
+  files.sort((x, y) => y.path.compareTo(x.path)); // الاسم فيه التاريخ
+  for (final f in files.skip(keep)) {
+    try {
+      await f.delete();
+    } catch (_) {}
+  }
+}
+
+/// نسخة تلقائية واحدة لكل يوم (بتتحدث طول اليوم)، ونحتفظ بآخر ١٤ يوم.
+Future<File?> writeAutoBackup(Map<String, dynamic> payload) async {
+  try {
+    final b = await getBackupsDirectory();
+    final f = File('${b.path}/$kAutoPrefix${formatDateIso(DateTime.now())}.json');
+    if (await f.exists()) {
+      try {
+        final old = jsonDecode(await f.readAsString());
+        final oldId = old is Map ? '${old['installId'] ?? ''}' : '';
+        if (oldId != currentInstallId) {
+          // نسخة من تسطيبة تانية (قبل المسح) — نسيبها باسم تاني
+          final n = DateTime.now();
+          await f.rename(
+              '${b.path}/$kAutoPrefix${formatDateIso(n)}_old${n.hour}${n.minute}${n.second}.json');
+        }
+      } catch (_) {}
+    }
+    final tmp = File('${f.path}.tmp');
+    await tmp.writeAsString(jsonEncode(payload), flush: true);
+    if (await f.exists()) await f.delete();
+    await tmp.rename(f.path);
+    await _pruneBackups(b, kAutoPrefix, kKeepAutoBackups);
+    return f;
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<File?> writeSafetyBackup(Map<String, dynamic> payload) async {
+  try {
+    final b = await getBackupsDirectory();
+    final n = DateTime.now();
+    final stamp =
+        '${formatDateIso(n)}_${n.hour.toString().padLeft(2, '0')}${n.minute.toString().padLeft(2, '0')}${n.second.toString().padLeft(2, '0')}';
+    final f = File('${b.path}/$kBeforeRestorePrefix$stamp.json');
+    await f.writeAsString(jsonEncode(payload), flush: true);
+    await _pruneBackups(b, kBeforeRestorePrefix, kKeepSafetyBackups);
+    return f;
+  } catch (_) {
+    return null;
+  }
+}
+
+Map<String, Map<String, Map<String, String>>> parseWeeklyJokers(dynamic raw) {
+  final m = raw as Map<String, dynamic>;
+  return m.map((wk, days) => MapEntry(
+        wk,
+        (days as Map<String, dynamic>).map((d, mp) => MapEntry(
+              d,
+              (mp as Map<String, dynamic>)
+                  .map((k, v) => MapEntry(k, v.toString())),
+            )),
+      ));
+}
+
+Map<String, List<SupervisorMove>> parseWeeklySupervisors(dynamic raw) {
+  final m = raw as Map<String, dynamic>;
+  return m.map((wk, list) => MapEntry(
+        wk,
+        (list as List).map((e) => SupervisorMove.fromJson(e)).toList(),
+      ));
+}
+
 // ==================== MAIN SCREEN ====================
 
 class MainHomeScreen extends StatefulWidget {
@@ -1024,7 +1643,8 @@ class MainHomeScreen extends StatefulWidget {
   State<MainHomeScreen> createState() => _MainHomeScreenState();
 }
 
-class _MainHomeScreenState extends State<MainHomeScreen> {
+class _MainHomeScreenState extends State<MainHomeScreen>
+    with WidgetsBindingObserver {
   int _tabIndex = 0;
   List<Employee> employees = [];
   List<DailyRecord> records = [];
@@ -1033,11 +1653,102 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
   bool rotationSwapped = false;
   int supSmartSeed = 0;
   bool loading = true;
+  bool storageOk = true;
+  bool _freshInstall = false;
+  Timer? _backupTimer;
+  bool _backupPending = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initData();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _backupTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // لو التطبيق اتقفل أو راح في الخلفية: نكتب النسخة المتأخرة فوراً
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      if (_backupPending) _runAutoBackup();
+    }
+    if (state == AppLifecycleState.resumed) _refreshStorageStatus();
+  }
+
+  Map<String, dynamic> _payload() => buildBackupPayload(
+        rotationSwapped: rotationSwapped,
+        supSeed: supSmartSeed,
+        employees: employees,
+        records: records,
+        weeklyJokers: weeklyJokers,
+        weeklySupervisors: weeklySupervisors,
+        rules: currentRules,
+      );
+
+  /// نسخة تلقائية بعد أي حفظ (بنستنى ٣ ثواني عشان التعديلات المتتالية تتجمع)
+  void _scheduleAutoBackup() {
+    _backupPending = true;
+    _backupTimer?.cancel();
+    _backupTimer = Timer(const Duration(seconds: 3), _runAutoBackup);
+  }
+
+  Future<void> _runAutoBackup() async {
+    _backupTimer?.cancel();
+    _backupPending = false;
+    if (employees.isEmpty && records.isEmpty) return;
+    await writeAutoBackup(_payload());
+  }
+
+  Future<void> _refreshStorageStatus() async {
+    final ok = await hasSharedStorageAccess();
+    if (mounted && ok != storageOk) setState(() => storageOk = ok);
+  }
+
+  /// طلب إذن الملفات مع شرح بالعربي — من غيره النسخة الاحتياطية بتتمسح مع التطبيق.
+  Future<bool> _askStoragePermission() async {
+    if (!Platform.isAndroid) return true;
+    if (await hasSharedStorageAccess()) {
+      if (mounted) setState(() => storageOk = true);
+      return true;
+    }
+    if (!mounted) return false;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1E293B),
+        title: const Text('إذن الوصول للملفات',
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+        content: const Text(
+            'التطبيق بيحفظ نسخة احتياطية كل يوم في فولدر «A2R Team» على الموبايل.\n\n'
+            'عشان النسخة دي تفضل موجودة لما تمسح التطبيق وتنزّل التحديث الجديد، '
+            'ولما ترجع تقرأها تاني، لازم تسمح للتطبيق بالوصول لكل الملفات.\n\n'
+            'هيفتحلك الإعدادات: فعّل «السماح بإدارة كل الملفات» وارجع للتطبيق.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('بعدين')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('اسمح')),
+        ],
+      ),
+    );
+    if (go != true) return false;
+    try {
+      await Permission.storage.request();
+      await Permission.manageExternalStorage.request();
+    } catch (_) {}
+    final ok = await hasSharedStorageAccess();
+    if (mounted) setState(() => storageOk = ok);
+    if (ok) _scheduleAutoBackup();
+    return ok;
   }
 
   List<String> get activeJokerNames {
@@ -1077,6 +1788,21 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     final supStr = prefs.getString('a2r_weekly_supervisors');
     rotationSwapped = prefs.getBool('a2r_rotation') ?? false;
     supSmartSeed = prefs.getInt('a2r_sup_seed') ?? 0;
+    _freshInstall = empStr == null && recStr == null;
+    currentInstallId = prefs.getString('a2r_install_id') ?? '';
+    if (currentInstallId.isEmpty) {
+      currentInstallId = DateTime.now().microsecondsSinceEpoch.toString();
+      await prefs.setString('a2r_install_id', currentInstallId);
+    }
+    final rulesStr = prefs.getString('a2r_rules');
+    if (rulesStr != null) {
+      try {
+        currentRules = TeamRules.fromJson(
+            jsonDecode(rulesStr) as Map<String, dynamic>);
+      } catch (_) {
+        currentRules = TeamRules();
+      }
+    }
 
     if (empStr != null) {
       final list = jsonDecode(empStr) as List;
@@ -1111,7 +1837,71 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     }
 
     await _ensureEmptyTemplates();
+    storageOk = await hasSharedStorageAccess();
     if (mounted) setState(() => loading = false);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _afterStart());
+  }
+
+  /// بعد الفتح: لو التسطيبة جديدة نعرض استرجاع آخر نسخة، وإلا نعمل نسخة اليوم.
+  Future<void> _afterStart() async {
+    if (_freshInstall) {
+      await _offerRestoreAfterReinstall();
+      return;
+    }
+    if (!storageOk) {
+      final prefs = await SharedPreferences.getInstance();
+      final asked = prefs.getString('a2r_perm_asked') ?? '';
+      final today = formatDateIso(DateTime.now());
+      if (asked != today) {
+        await prefs.setString('a2r_perm_asked', today);
+        await _askStoragePermission();
+      }
+    }
+    await _runAutoBackup(); // نسخة اليوم
+  }
+
+  Future<void> _offerRestoreAfterReinstall() async {
+    if (!mounted) return;
+    var ok = storageOk;
+    if (!ok) {
+      final want = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: const Color(0xFF1E293B),
+          title: const Text('أهلاً بيك في A2R Team',
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+          content: const Text(
+              'لو انت لسه مسطّب التحديث بعد ما مسحت التطبيق، بياناتك القديمة لسه في النسخة الاحتياطية على الموبايل.\n\n'
+              'اسمح للتطبيق بالوصول للملفات عشان ندوّر عليها ونرجّعها.'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('دي أول مرة')),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('دوّر على نسختي')),
+          ],
+        ),
+      );
+      if (want != true) return;
+      try {
+        await Permission.storage.request();
+        await Permission.manageExternalStorage.request();
+      } catch (_) {}
+      ok = await hasSharedStorageAccess();
+      if (mounted) setState(() => storageOk = ok);
+    }
+    final all = await listAllBackups();
+    if (all.isEmpty) {
+      _snack(ok
+          ? 'مفيش نسخة احتياطية في فولدر A2R Team — هنبدأ من جديد'
+          : 'من غير إذن الملفات مش هنقدر نقرأ النسخة القديمة',
+          isError: !ok);
+      return;
+    }
+    final latest = all.first;
+    await _confirmAndRestore(latest,
+        title: 'لقينا نسخة احتياطية', allowPickOther: all.length > 1);
   }
 
   List<Employee> _defaultTeam() {
@@ -1159,6 +1949,8 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     );
     await prefs.setBool('a2r_rotation', rotationSwapped);
     await prefs.setInt('a2r_sup_seed', supSmartSeed);
+    await prefs.setString('a2r_rules', jsonEncode(currentRules.toJson()));
+    _scheduleAutoBackup();
   }
 
   /// يملأ أيام الأسبوع الناقصة بالتوليد الذكي ويحدّث يوم [dt] فقط،
@@ -1185,56 +1977,174 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     weeklyJokers[wkKey] = full;
   }
 
-  Future<void> _restoreBackup() async {
+  /// يطبّق محتوى نسخة احتياطية على التطبيق (نفس منطق الاسترجاع القديم).
+  Future<void> _applyPayload(Map<String, dynamic> raw) async {
+    if (raw['rotationSwapped'] != null) {
+      rotationSwapped = raw['rotationSwapped'] == true;
+    }
+    if (raw['supSeed'] is int) {
+      supSmartSeed = raw['supSeed'] as int;
+    }
+    if (raw['employees'] != null) {
+      employees =
+          (raw['employees'] as List).map((e) => Employee.fromJson(e)).toList();
+    }
+    if (raw['records'] != null) {
+      records =
+          (raw['records'] as List).map((e) => DailyRecord.fromJson(e)).toList();
+    }
+    if (raw['weeklyJokers'] != null) {
+      weeklyJokers = parseWeeklyJokers(raw['weeklyJokers']);
+    }
+    if (raw['weeklySupervisors'] != null) {
+      weeklySupervisors = parseWeeklySupervisors(raw['weeklySupervisors']);
+    }
+    if (raw['rules'] is Map<String, dynamic>) {
+      currentRules = TeamRules.fromJson(raw['rules'] as Map<String, dynamic>);
+    }
+    await _saveAll();
+    if (mounted) setState(() {});
+  }
+
+  /// تأكيد قبل الاسترجاع: التاريخ وعدد الأفراد والسجلات، وبنحفظ نسخة أمان من الحالي الأول.
+  Future<void> _confirmAndRestore(BackupInfo info,
+      {String title = 'استرجاع نسخة احتياطية',
+      bool allowPickOther = false}) async {
+    if (!mounted) return;
+    final hasCurrent = records.isNotEmpty && !_freshInstall;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1E293B),
+        title: Text(title,
+            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(info.label,
+                style: const TextStyle(
+                    fontWeight: FontWeight.bold, color: Color(0xFF22C55E))),
+            const SizedBox(height: 8),
+            Text('${info.employees} فرد • ${info.records} سجل'),
+            const SizedBox(height: 10),
+            Text(
+              hasCurrent
+                  ? 'البيانات الحالية (${employees.length} فرد • ${records.length} سجل) هتتبدل بالنسخة دي. هنحفظ نسخة أمان من الحالي الأول في فولدر Backups.'
+                  : 'البيانات دي هترجع في التطبيق.',
+              style: const TextStyle(fontSize: 12, color: Colors.white70),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, 'cancel'),
+              child: const Text('إلغاء')),
+          if (allowPickOther)
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, 'other'),
+                child: const Text('نسخة تانية')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, 'ok'),
+              child: const Text('رجّعها')),
+        ],
+      ),
+    );
+    if (choice == 'other') {
+      await _pickAndRestore();
+      return;
+    }
+    if (choice != 'ok') return;
     try {
-      final dir = await getA2RDirectory();
-      final file = File('${dir.path}/A2R_Team_Backup.json');
-      if (!await file.exists()) {
-        _snack('لم يتم العثور على ملف A2R_Team_Backup.json في مجلد A2R Team',
-            isError: true);
-        return;
-      }
-      final raw = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
-      if (raw['rotationSwapped'] != null) {
-        rotationSwapped = raw['rotationSwapped'] == true;
-      }
-      if (raw['supSeed'] is int) {
-        supSmartSeed = raw['supSeed'] as int;
-      }
-      if (raw['employees'] != null) {
-        employees = (raw['employees'] as List)
-            .map((e) => Employee.fromJson(e))
-            .toList();
-      }
-      if (raw['records'] != null) {
-        records = (raw['records'] as List)
-            .map((e) => DailyRecord.fromJson(e))
-            .toList();
-      }
-      if (raw['weeklyJokers'] != null) {
-        final jkr = raw['weeklyJokers'] as Map<String, dynamic>;
-        weeklyJokers = jkr.map((wk, days) => MapEntry(
-              wk,
-              (days as Map<String, dynamic>).map((d, mp) => MapEntry(
-                    d,
-                    (mp as Map<String, dynamic>)
-                        .map((k, v) => MapEntry(k, v.toString())),
-                  )),
-            ));
-      }
-      if (raw['weeklySupervisors'] != null) {
-        final sup = raw['weeklySupervisors'] as Map<String, dynamic>;
-        weeklySupervisors = sup.map((wk, list) => MapEntry(
-              wk,
-              (list as List).map((e) => SupervisorMove.fromJson(e)).toList(),
-            ));
-      }
-      await _saveAll();
-      setState(() {});
-      _snack('تمت استعادة النسخة الاحتياطية بنجاح (${employees.length} فرد)');
+      final raw =
+          jsonDecode(await info.file.readAsString()) as Map<String, dynamic>;
+      if (hasCurrent) await writeSafetyBackup(_payload());
+      await _applyPayload(raw);
+      _freshInstall = false;
+      _snack('تمت استعادة النسخة الاحتياطية بنجاح (${employees.length} فرد • ${records.length} سجل)');
     } catch (e) {
       _snack('حدث خطأ أثناء استعادة النسخة الاحتياطية', isError: true);
     }
+  }
+
+  /// اختيار نسخة من كل النسخ الموجودة (تلقائية/يدوية/أمان).
+  Future<void> _pickAndRestore() async {
+    if (!storageOk) await _askStoragePermission();
+    final all = await listAllBackups();
+    if (!mounted) return;
+    if (all.isEmpty) {
+      _snack('لم يتم العثور على نسخ احتياطية في مجلد A2R Team', isError: true);
+      return;
+    }
+    final picked = await showModalBottomSheet<BackupInfo>(
+      context: context,
+      backgroundColor: const Color(0xFF1E293B),
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints:
+              BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.7),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Text('اختار النسخة اللي عايز ترجعها',
+                    style:
+                        TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              ),
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: all.length,
+                  itemBuilder: (_, i) {
+                    final b = all[i];
+                    return ListTile(
+                      leading: Icon(
+                        b.kind == 'تلقائي'
+                            ? Icons.schedule_rounded
+                            : b.kind == 'يدوي'
+                                ? Icons.save_rounded
+                                : Icons.shield_rounded,
+                        color: const Color(0xFF22C55E),
+                      ),
+                      title: Text(b.label, style: const TextStyle(fontSize: 13)),
+                      subtitle: Text('${b.employees} فرد • ${b.records} سجل'),
+                      onTap: () => Navigator.pop(ctx, b),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (picked != null) await _confirmAndRestore(picked);
+  }
+
+  Future<void> _restoreBackup() => _pickAndRestore();
+
+  Future<void> _openRules() async {
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => RulesScreen(
+        rules: currentRules,
+        peopleNames: employees
+            .where((e) => e.role != 'مشرف')
+            .map((e) => shortName(e.name))
+            .toList(),
+        jokerNames: activeJokerNames,
+        onSave: (r) async {
+          currentRules = r;
+          await _saveAll();
+          if (mounted) setState(() {});
+          _snack('تم حفظ قواعد التوزيع');
+        },
+      ),
+    ));
   }
 
   Future<void> _ensureEmptyTemplates() async {
@@ -1335,6 +2245,49 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
           }
           _snack('تم تسجيل ${r.type} لـ ${shortName(r.employeeName)}');
         },
+        onAddMany: (list) async {
+          setState(() {
+            records.insertAll(0, list.reversed);
+            final seen = <String>{};
+            for (final r in list) {
+              final dt = DateTime.tryParse(r.date);
+              if (dt == null) continue;
+              // كل يوم بيتحدث لوحده في جدول أسبوعه
+              if (seen.add(r.date)) _materializeWeek(dt);
+            }
+          });
+          await _saveAll();
+          final r0 = list.first;
+          final emp = employees.where((e) => e.id == r0.employeeId);
+          var warn = '';
+          if (emp.isNotEmpty && (r0.type == 'اعتيادي' || r0.type == 'عارضة')) {
+            final e = emp.first;
+            final yr = DateTime.tryParse(r0.date)?.year ?? DateTime.now().year;
+            final used = usedLeaveInYear(e, records, r0.type, yr);
+            final bal = r0.type == 'اعتيادي' ? e.annualBalance : e.casualBalance;
+            if (used > bal) warn = ' — تنبيه: تجاوز الرصيد ($used/$bal)';
+          }
+          _snack(
+              'تم تسجيل ${list.length} يوم ${r0.type} لـ ${shortName(r0.employeeName)}$warn',
+              isError: warn.isNotEmpty);
+        },
+        onUpdate: (id, rec) async {
+          setState(() {
+            final idx = records.indexWhere((e) => e.id == id);
+            final oldDate = idx >= 0 ? records[idx].date : null;
+            if (idx >= 0) {
+              records[idx] = rec;
+            } else {
+              records.insert(0, rec);
+            }
+            for (final ds in {oldDate, rec.date}) {
+              final dt = ds == null ? null : DateTime.tryParse(ds);
+              if (dt != null) _materializeWeek(dt);
+            }
+          });
+          await _saveAll();
+          _snack('تم تعديل السجل');
+        },
         onDelete: (id) async {
           setState(() {
             final removed = records.where((e) => e.id == id).toList();
@@ -1361,6 +2314,7 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
           supSmartSeed = v;
           final prefs = await SharedPreferences.getInstance();
           await prefs.setInt('a2r_sup_seed', v);
+          _scheduleAutoBackup();
         },
         onToggleRotation: () async {
           setState(() => rotationSwapped = !rotationSwapped);
@@ -1390,22 +2344,17 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
         },
         onBackup: () async {
           final dir = await getA2RDirectory();
-          final file = File('${dir.path}/A2R_Team_Backup.json');
-          final payload = jsonEncode({
-            'rotationSwapped': rotationSwapped,
-            'supSeed': supSmartSeed,
-            'employees': employees.map((e) => e.toJson()).toList(),
-            'records': records.map((e) => e.toJson()).toList(),
-            'weeklyJokers': weeklyJokers,
-            'weeklySupervisors': weeklySupervisors
-                .map((k, v) => MapEntry(k, v.map((e) => e.toJson()).toList())),
-          });
-          await file.writeAsString(payload);
+          final file = File('${dir.path}/$kManualBackupName');
+          await file.writeAsString(jsonEncode(_payload()));
+          await _runAutoBackup();
           _snack('تم حفظ النسخة الاحتياطية في مجلد A2R Team');
           await Share.shareXFiles([XFile(file.path)],
               text: 'نسخة احتياطية A2R Team');
         },
         onRestore: _restoreBackup,
+        storageOk: storageOk,
+        onGrantStorage: _askStoragePermission,
+        onOpenRules: _openRules,
         onNotify: _snack,
       ),
     ];
@@ -1442,6 +2391,8 @@ class DailyTab extends StatefulWidget {
   final bool rotationSwapped;
   final Future<void> Function(DailyRecord) onAdd;
   final Future<void> Function(String) onDelete;
+  final Future<void> Function(List<DailyRecord>) onAddMany;
+  final Future<void> Function(String, DailyRecord) onUpdate;
   final void Function(String, {bool isError}) onNotify;
 
   const DailyTab({
@@ -1453,6 +2404,8 @@ class DailyTab extends StatefulWidget {
     required this.rotationSwapped,
     required this.onAdd,
     required this.onDelete,
+    required this.onAddMany,
+    required this.onUpdate,
     required this.onNotify,
   });
 
@@ -1857,17 +2810,66 @@ class _DailyTabState extends State<DailyTab> {
     );
   }
 
-  void _openAddDialog() {
+  /// أيام الفترة من غير الجمعة (الجمعة إجازة رسمية ومش بتتحسب).
+  List<DateTime> _rangeDays(DateTime from, DateTime to) {
+    final out = <DateTime>[];
+    var d = DateTime(from.year, from.month, from.day);
+    final end = DateTime(to.year, to.month, to.day);
+    while (!d.isAfter(end)) {
+      if (d.weekday != DateTime.friday) out.add(d);
+      d = d.add(const Duration(days: 1));
+    }
+    return out;
+  }
+
+  /// سجل موجود لنفس الشخص في نفس اليوم يتعارض مع الجديد
+  /// (نفس النوع، أو إجازة/غياب فوق إجازة/غياب).
+  DailyRecord? _conflictFor(String empId, String date, String type,
+      {String? ignoreId, String? unit}) {
+    for (final e in widget.records) {
+      if (e.id == ignoreId) continue;
+      if (e.employeeId != empId || e.date != date) continue;
+      if (e.type == type && (type != 'تكليف' || e.unit == unit)) return e;
+      if (isLeaveType(e.type) && isLeaveType(type)) return e;
+    }
+    return null;
+  }
+
+  void _openAddDialog({DailyRecord? editing}) {
     if (widget.employees.isEmpty) return;
     Employee selectedEmp = widget.employees.first;
-    DateTime recordDate = selectedDate;
-    String selectedType = 'اعتيادي';
-    String coveredBy = '';
+    if (editing != null) {
+      final m = widget.employees.where((e) => e.id == editing.employeeId);
+      if (m.isEmpty) {
+        widget.onNotify('الفرد ده اتمسح من التيم — امسح السجل وسجّله من جديد',
+            isError: true);
+        return;
+      }
+      selectedEmp = m.first;
+    }
+    DateTime recordDate = editing != null
+        ? (DateTime.tryParse(editing.date) ?? selectedDate)
+        : selectedDate;
+    String selectedType = editing?.type ?? 'اعتيادي';
+    String coveredBy = editing?.coveredBy ?? '';
     String taskUnit = baseUnitNames.first;
     String taskSubType = 'تغطية';
     final taskSubTypes = ['تغطية', 'احتياطي', 'طوارئ'];
     final reasonCtrl = TextEditingController();
-    final notesCtrl = TextEditingController();
+    final notesCtrl = TextEditingController(text: editing?.notes ?? '');
+    if (editing != null) {
+      if (editing.type == 'تكليف') {
+        final u = matchUnitKeyGlobal(editing.unit);
+        if (u != null && baseUnitNames.contains(u)) taskUnit = u;
+        if (taskSubTypes.contains(editing.penaltyReason)) {
+          taskSubType = editing.penaltyReason;
+        }
+      } else {
+        reasonCtrl.text = editing.penaltyReason;
+      }
+    }
+    bool multiDay = false;
+    DateTime toDate = recordDate;
     final types = [
       'اعتيادي',
       'عارضة',
@@ -1918,9 +2920,9 @@ class _DailyTabState extends State<DailyTab> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text(
-                        'تسجيل حالة / تكليف',
-                        style: TextStyle(
+                      Text(
+                        editing != null ? 'تعديل السجل' : 'تسجيل حالة / تكليف',
+                        style: const TextStyle(
                             fontSize: 18, fontWeight: FontWeight.bold),
                       ),
                       OutlinedButton.icon(
@@ -1932,7 +2934,10 @@ class _DailyTabState extends State<DailyTab> {
                             lastDate: DateTime(2030),
                           );
                           if (picked != null) {
-                            setModal(() => recordDate = picked);
+                            setModal(() {
+                              recordDate = picked;
+                              if (toDate.isBefore(picked)) toDate = picked;
+                            });
                           }
                         },
                         icon: const Icon(Icons.calendar_today_rounded, size: 16),
@@ -1945,7 +2950,8 @@ class _DailyTabState extends State<DailyTab> {
                   ),
                   const SizedBox(height: 14),
                   DropdownButtonFormField<Employee>(
-                    value: selectedEmp,
+                    initialValue: selectedEmp,
+                    isExpanded: true,
                     decoration: const InputDecoration(
                       labelText: 'الموظف / الجوكر',
                       border: OutlineInputBorder(),
@@ -2001,6 +3007,56 @@ class _DailyTabState extends State<DailyTab> {
                     }).toList(),
                   ),
                   const SizedBox(height: 12),
+                  if (editing == null && isLeaveType(selectedType)) ...[
+                    SwitchListTile(
+                      value: multiDay,
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: const Text('أكتر من يوم (من ... لحد ...)',
+                          style: TextStyle(fontSize: 13)),
+                      onChanged: (v) => setModal(() {
+                        multiDay = v;
+                        if (toDate.isBefore(recordDate)) toDate = recordDate;
+                      }),
+                    ),
+                    if (multiDay) ...[
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          final picked = await showDatePicker(
+                            context: ctx,
+                            initialDate:
+                                toDate.isBefore(recordDate) ? recordDate : toDate,
+                            firstDate: recordDate,
+                            lastDate: DateTime(2030),
+                          );
+                          if (picked != null) setModal(() => toDate = picked);
+                        },
+                        icon: const Icon(Icons.event_rounded, size: 16),
+                        label: Text(
+                            'لحد: ${weekdayName(toDate)} ${toDate.day}/${toDate.month}'),
+                      ),
+                      Builder(builder: (_) {
+                        final days = _rangeDays(recordDate, toDate);
+                        final taken = days
+                            .where((d) =>
+                                _conflictFor(selectedEmp.id, formatDateIso(d),
+                                    selectedType) !=
+                                null)
+                            .length;
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          child: Text(
+                            'هيتسجل ${days.length - taken} يوم ${selectedType} (من غير الجمعة)${taken > 0 ? ' • $taken يوم متسجل قبل كده هيتعدّى' : ''}',
+                            style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFF22C55E)),
+                          ),
+                        );
+                      }),
+                    ],
+                    const SizedBox(height: 6),
+                  ],
                   if (isTask) ...[
                     const Padding(
                       padding: EdgeInsets.only(bottom: 6),
@@ -2028,7 +3084,7 @@ class _DailyTabState extends State<DailyTab> {
                     ),
                     const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
-                      value: taskUnit,
+                      initialValue: taskUnit,
                       decoration: const InputDecoration(
                         labelText: 'الوحدة المكلف بتغطيتها',
                         border: OutlineInputBorder(),
@@ -2044,7 +3100,9 @@ class _DailyTabState extends State<DailyTab> {
                     const SizedBox(height: 10),
                   ] else if (jokers.isNotEmpty) ...[
                     DropdownButtonFormField<String>(
-                      value: coveredBy.isEmpty ? null : coveredBy,
+                      initialValue: coveredBy.isEmpty || !jokers.contains(coveredBy)
+                          ? null
+                          : coveredBy,
                       decoration: const InputDecoration(
                         labelText: 'تغطية بواسطة (اختياري)',
                         border: OutlineInputBorder(),
@@ -2082,23 +3140,89 @@ class _DailyTabState extends State<DailyTab> {
                   const SizedBox(height: 16),
                   FilledButton.icon(
                     onPressed: () async {
-                      final rec = DailyRecord(
-                        id: DateTime.now().millisecondsSinceEpoch.toString(),
-                        date: formatDateIso(recordDate),
-                        employeeId: selectedEmp.id,
-                        employeeName: shortName(selectedEmp.name),
-                        unit: isTask ? taskUnit : selectedEmp.unit,
-                        type: selectedType,
-                        penaltyReason: isTask ? taskSubType : reasonCtrl.text.trim(),
-                        notes: notesCtrl.text.trim(),
-                        coveredBy: isTask ? '' : coveredBy,
-                      );
+                      DailyRecord build(DateTime d, String id) => DailyRecord(
+                            id: id,
+                            date: formatDateIso(d),
+                            employeeId: selectedEmp.id,
+                            employeeName: shortName(selectedEmp.name),
+                            unit: isTask ? taskUnit : selectedEmp.unit,
+                            type: selectedType,
+                            penaltyReason:
+                                isTask ? taskSubType : reasonCtrl.text.trim(),
+                            notes: notesCtrl.text.trim(),
+                            coveredBy: isTask ? '' : coveredBy,
+                          );
+                      final baseId =
+                          DateTime.now().millisecondsSinceEpoch.toString();
+                      // فترة: سجل لكل يوم من غير الجمعة، ونعدّي الأيام المتسجلة
+                      if (editing == null &&
+                          multiDay &&
+                          isLeaveType(selectedType)) {
+                        final days = _rangeDays(recordDate, toDate)
+                            .where((d) =>
+                                _conflictFor(selectedEmp.id, formatDateIso(d),
+                                    selectedType) ==
+                                null)
+                            .toList();
+                        if (days.isEmpty) {
+                          widget.onNotify('كل الأيام دي متسجلة قبل كده',
+                              isError: true);
+                          return;
+                        }
+                        final list = <DailyRecord>[
+                          for (var i = 0; i < days.length; i++)
+                            build(days[i], '${baseId}_$i'),
+                        ];
+                        setState(() => selectedDate = recordDate);
+                        Navigator.pop(ctx);
+                        await widget.onAddMany(list);
+                        return;
+                      }
+                      final rec = build(recordDate, editing?.id ?? baseId);
+                      final clash = _conflictFor(
+                          rec.employeeId, rec.date, rec.type,
+                          ignoreId: editing?.id, unit: rec.unit);
+                      if (clash != null) {
+                        final replace = await showDialog<bool>(
+                          context: ctx,
+                          builder: (dctx) => AlertDialog(
+                            backgroundColor: const Color(0xFF1E293B),
+                            title: const Text('متسجل قبل كده'),
+                            content: Text(
+                                '${shortName(clash.employeeName)} متسجل له «${clash.type}» في اليوم ده.\nتعدّل السجل القديم بالبيانات الجديدة؟'),
+                            actions: [
+                              TextButton(
+                                  onPressed: () => Navigator.pop(dctx, false),
+                                  child: const Text('إلغاء')),
+                              FilledButton(
+                                  onPressed: () => Navigator.pop(dctx, true),
+                                  child: const Text('عدّل القديم')),
+                            ],
+                          ),
+                        );
+                        if (replace != true) return;
+                        if (!ctx.mounted) return;
+                        setState(() => selectedDate = recordDate);
+                        Navigator.pop(ctx);
+                        if (editing != null) await widget.onDelete(editing.id);
+                        await widget.onUpdate(clash.id,
+                            build(recordDate, clash.id));
+                        return;
+                      }
                       setState(() => selectedDate = recordDate);
                       Navigator.pop(ctx);
-                      await widget.onAdd(rec);
+                      if (editing != null) {
+                        await widget.onUpdate(editing.id, rec);
+                      } else {
+                        await widget.onAdd(rec);
+                      }
                     },
                     icon: const Icon(Icons.check_rounded),
-                    label: Text(isTask ? 'حفظ التكليف وربطه بالشيت' : 'حفظ التسجيل'),
+                    label: Text(editing != null
+                        ? 'حفظ التعديل'
+                        : isTask
+                            ? 'حفظ التكليف وربطه بالشيت'
+                            : 'حفظ التسجيل'),
                   ),
                 ],
               ),
@@ -2266,6 +3390,43 @@ class _DailyTabState extends State<DailyTab> {
                 ],
               ),
             ),
+          if (selectedDate.weekday != DateTime.friday)
+            Builder(builder: (_) {
+              final short = <String>[];
+              unitRequiredHeadcount.forEach((unit, req0) {
+                final off = isSat && unit == 'مجمع خدمات مصر';
+                if (off) return;
+                final have = (unitRoster[unit] ?? []).length;
+                if (have < req0) {
+                  final single = singleStaffUnits.contains(unit);
+                  short.add('${single ? '⚠️ ' : ''}$unit ($have/$req0)');
+                }
+              });
+              if (short.isEmpty) return const SizedBox.shrink();
+              return Container(
+                margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.redAccent.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.redAccent.withOpacity(0.7)),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.groups_2_rounded,
+                        color: Colors.redAccent, size: 18),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'وحدات ناقصة النهارده: ${short.join('، ')}${short.any((x) => x.startsWith('⚠️')) ? '\n⚠️ = وحدة فرد واحد (أولوية التغطية)' : ''}',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
           if (conflicts.isNotEmpty)
             Container(
               margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
@@ -2319,6 +3480,9 @@ class _DailyTabState extends State<DailyTab> {
                           subtitle: Text(
                             '${r.unit} • ${r.type}${r.coveredBy.isNotEmpty ? ' • تغطية: ${shortName(r.coveredBy)}' : ''}${r.notes.isNotEmpty ? '\n${r.notes}' : ''}',
                           ),
+                          onTap: () => _openAddDialog(editing: r),
+                          leading: const Icon(Icons.edit_note_rounded,
+                              color: Colors.white38),
                           trailing: IconButton(
                             icon: const Icon(Icons.delete_outline,
                                 color: Colors.redAccent),
@@ -2463,143 +3627,18 @@ class _WeeklyTabState extends State<WeeklyTab> {
 
   // توزيع ذكي تلقائي لخط سير المشرف حسب كل القواعد
   Future<void> _autoDistributeSupervisorWeek() async {
-    final currentMonth = weekStart.month;
-    final currentYear = weekStart.year;
-
-    // هل منفذ ميناء إسكندرية اتزار هذا الشهر في أسابيع أخرى؟
-    bool portVisitedThisMonth = false;
-    final prevWeekKey =
-        formatDateIso(weekStart.subtract(const Duration(days: 7)));
-    final prevUnits = <String>{};
-
-    widget.weeklySupervisors.forEach((wk, list) {
-      if (wk == weekKey) return;
-      for (final m in list) {
-        final dt = DateTime.tryParse(m.date);
-        if (dt != null &&
-            dt.month == currentMonth &&
-            dt.year == currentYear &&
-            normalizeAr(m.unit).contains('منفذ')) {
-          portVisitedThisMonth = true;
-        }
-        if (wk == prevWeekKey) {
-          prevUnits.add(normalizeAr(m.unit));
-        }
-      }
-    });
-
-    // نختار وحدة واحدة فقط من الوحدات المتعارضة (بالتناوب مع تجنب وحدة الأسبوع اللي فات)
-    final exclusiveCandidates = mutuallyExclusiveSupervisorUnits
-        .where((u) => !prevUnits.contains(normalizeAr(u)))
-        .toList();
-    final chosenExclusive = exclusiveCandidates.isNotEmpty
-        ? exclusiveCandidates[_supSmartSeed % exclusiveCandidates.length]
-        : mutuallyExclusiveSupervisorUnits[
-            _supSmartSeed % mutuallyExclusiveSupervisorUnits.length];
-
-    // الوحدات المرنة المتاحة للـ 2 يوم التانيين
-    final flexPool = <String>['محرم بك', 'مجمع خدمات مصر', 'مصطفى كامل'];
-    if (!portVisitedThisMonth && (_supSmartSeed % 2 == 1)) {
-      flexPool.insert(0, 'منفذ ميناء إسكندرية');
-    }
-
-    // قواعد المشرف الجديدة:
-    // (أ) ممنوع محرم بك يوم باسم محمد موجود فيها
-    // (ب) محمد أحمد خارج أبيس (تغطية أو إجازة) ← يُفضَّل تواجد المشرف في أبيس يومها (تفضيل يطبقه التوزيع التلقائي، مش إجبار)
-    // (ج) السبت: المشرف ميروحش أبيس طول ما أحمد سعيد ومحمد أحمد الاتنين فيها
-    String jokerStatusOn(String shortN, DateTime dt) {
-      final m = buildSmartDayJokerMap(
-        dt: dt,
-        jokerNames: widget.jokerNames,
-        employees: widget.employees,
-        records: widget.records,
-        rotationSwapped: widget.rotationSwapped,
-      );
-      for (final e in m.entries) {
-        if (normalizeAr(shortName(e.key)) == normalizeAr(shortN)) return e.value;
-      }
-      return '';
-    }
-
-    bool isAbsentOn(String name, DateTime dt) {
-      final iso = formatDateIso(dt);
-      final n = normalizeAr(name);
-      return widget.records.any((r) =>
-          r.date == iso &&
-          normalizeAr(r.employeeName).contains(n) &&
-          r.type != 'تكليف' &&
-          r.coveredBy.isEmpty);
-    }
-
-    final weekDates = List.generate(6, (d) => weekStart.add(Duration(days: d)));
-
-    bool moharamOkOn(DateTime dt) {
-      final st = jokerStatusOn('باسم محمد', dt);
-      return !(st != 'إجازة' && matchUnitKeyGlobal(st) == 'محرم بك');
-    }
-
-    String pickFlex(Set<String> used, DateTime dt, int offset) {
-      for (var i = 0; i < flexPool.length; i++) {
-        final cand = flexPool[(_supSmartSeed + offset + i) % flexPool.length];
-        if (used.contains(cand)) continue;
-        if (normalizeAr(cand) == normalizeAr('محرم بك') && !moharamOkOn(dt)) {
-          continue;
-        }
-        return cand;
-      }
-      return 'أبيس';
-    }
-
-    final usedFlex = <String>{};
-    final u1 = pickFlex(usedFlex, weekDates[3], 0);
-    usedFlex.add(u1);
-    final u2 = pickFlex(usedFlex, weekDates[5], 1);
-    usedFlex.add(u2);
-    _supSmartSeed++;
-
-    // 3 أيام أبيس (السبت، الإثنين، الأربعاء) + 3 وحدات (الأحد، الثلاثاء، الخميس)
-    // خدمات مصر أبداً مش يوم السبت لأن السبت دايماً أبيس
-    final weekUnits = [
-      'أبيس', // السبت
-      chosenExclusive, // الأحد
-      'أبيس', // الإثنين
-      u1, // الثلاثاء
-      'أبيس', // الأربعاء
-      u2, // الخميس
-    ];
-
-    for (var d = 0; d < 6; d++) {
-      final dt = weekDates[d];
-      final mSt = jokerStatusOn('محمد احمد', dt);
-      final mUnit = matchUnitKeyGlobal(mSt);
-      final mohamedOutOfAbis =
-          mSt == 'إجازة' || (mUnit != '' && mUnit != 'أبيس');
-      final mohamedCoveringInAbis = mSt == 'أبيس (تغطية)';
-      // (ب)
-      if (mohamedOutOfAbis || mohamedCoveringInAbis) {
-        weekUnits[d] = 'أبيس';
-        continue;
-      }
-      // (ج)
-      if (dt.weekday == DateTime.saturday && weekUnits[d] == 'أبيس') {
-        final saidAbsent = isAbsentOn('احمد سعيد', dt);
-        if (!saidAbsent) {
-          weekUnits[d] = pickFlex({'أبيس', ...weekUnits}, dt, d + 2);
-        }
-      }
-    }
-
-    final generated = List.generate(
-      6,
-      (d) => SupervisorMove(
-        date: formatDateIso(weekStart.add(Duration(days: d))),
-        supervisorName: widget.supervisorName,
-        unit: weekUnits[d],
-        gov: 'الإسكندرية',
-      ),
+    final plan = buildSmartSupervisorWeek(
+      weekStart: weekStart,
+      weeklySupervisors: widget.weeklySupervisors,
+      seed: _supSmartSeed,
+      jokerNames: widget.jokerNames,
+      employees: widget.employees,
+      records: widget.records,
+      rotationSwapped: widget.rotationSwapped,
+      supervisorName: widget.supervisorName,
     );
-
-    await widget.onUpdateSupervisors(weekKey, generated);
+    _supSmartSeed = plan.nextSeed;
+    await widget.onUpdateSupervisors(weekKey, plan.moves);
     await widget.onUpdateSeed(_supSmartSeed);
     widget.onNotify('تم توزيع خط سير المشرف ذكياً حسب القواعد ✨');
   }
@@ -2616,7 +3655,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
 
     final foundExclusive = <String>{};
     for (final m in list) {
-      for (final ex in mutuallyExclusiveSupervisorUnits) {
+      for (final ex in currentRules.supExclusive) {
         if (normalizeAr(m.unit) == normalizeAr(ex)) {
           foundExclusive.add(ex);
         }
@@ -2786,34 +3825,12 @@ class _WeeklyTabState extends State<WeeklyTab> {
     final data = _getOrBuildWeek();
     final templateBytes =
         await loadTemplateBytes('جوكر.xlsx', 'assets/joker.xlsx');
-
-    final Map<int, String> headerUpdates = {};
-    for (int j = 0; j < widget.jokerNames.length; j++) {
-      headerUpdates[j + 4] = widget.jokerNames[j];
-    }
-
-    final Map<int, Map<int, dynamic>> cellUpdates = {};
-    for (int d = 0; d < 6; d++) {
-      final dt = weekStart.add(Duration(days: d));
-      final row = d + 2; // Excel 1-based: row 1 is header, row 2..7 are days
-      final rowMap = <int, dynamic>{
-        1: d + 1,
-        2: formatArabicDate(dt),
-        3: 'الإسكندرية',
-      };
-      for (int j = 0; j < widget.jokerNames.length; j++) {
-        final name = widget.jokerNames[j];
-        rowMap[j + 4] = data['$d']?[name] ?? '';
-      }
-      cellUpdates[row] = rowMap;
-    }
-
-    final outBytes = patchXlsxTemplateBytes(
-      templateBytes,
-      cellUpdates,
-      headerUpdates: headerUpdates,
-      minCols: widget.jokerNames.length + 3,
-      minRows: 7,
+    final sheetJokers = companySheetJokers(widget.jokerNames, currentRules);
+    final outBytes = buildCompanyJokersSheetBytes(
+      templateBytes: templateBytes,
+      weekStart: weekStart,
+      data: data,
+      sheetJokers: sheetJokers,
     );
 
     final endDt = weekStart.add(const Duration(days: 5));
@@ -2822,7 +3839,8 @@ class _WeeklyTabState extends State<WeeklyTab> {
         'جدول الزيارات للجواكر من ${weekStart.day}-${weekStart.month} الي ${endDt.day}-${endDt.month}.xlsx';
     final file = File('${dir.path}/$fileName');
     await file.writeAsBytes(outBytes);
-    widget.onNotify('تم حفظ شيت الشركة بنفس القالب الأصلي');
+    widget.onNotify(
+        'تم حفظ شيت الشركة بنفس القالب الأصلي (${sheetJokers.join('، ')})');
     if (mounted) await showExportedFileSheet(context, file.path, fileName);
   }
 
@@ -2830,25 +3848,10 @@ class _WeeklyTabState extends State<WeeklyTab> {
     final list = _getOrBuildSupervisorWeek();
     final templateBytes =
         await loadTemplateBytes('مشرف.xlsx', 'assets/supervisor.xlsx');
-
-    final Map<int, Map<int, dynamic>> cellUpdates = {};
-    for (int d = 0; d < list.length; d++) {
-      final dt = weekStart.add(Duration(days: d));
-      final row = d + 2;
-      cellUpdates[row] = {
-        1: d + 1,
-        2: formatArabicDate(dt),
-        3: shortName(list[d].supervisorName),
-        4: list[d].unit,
-        5: list[d].gov,
-      };
-    }
-
-    final outBytes = patchXlsxTemplateBytes(
-      templateBytes,
-      cellUpdates,
-      minCols: 5,
-      minRows: list.length + 1,
+    final outBytes = buildSupervisorSheetBytes(
+      templateBytes: templateBytes,
+      weekStart: weekStart,
+      list: list,
     );
 
     final endDt = weekStart.add(const Duration(days: 5));
@@ -3036,10 +4039,10 @@ class _WeeklyTabState extends State<WeeklyTab> {
                 final data = _getOrBuildWeek();
                 data['$dayIndex'] ??= {};
                 data['$dayIndex']![jokerName] = val;
-                if (normalizeAr(jokerName) == normalizeAr('احمد وليد')) {
+                if (sameShort(jokerName, currentRules.walid)) {
                   String? bassemKey;
                   for (final k in widget.jokerNames) {
-                    if (normalizeAr(shortName(k)) == normalizeAr('باسم محمد')) {
+                    if (sameShort(k, currentRules.bassemMohamed)) {
                       bassemKey = k;
                       break;
                     }
@@ -3060,11 +4063,11 @@ class _WeeklyTabState extends State<WeeklyTab> {
                     }
                   }
                 }
-                if (normalizeAr(jokerName) == normalizeAr('باسم مصطفي')) {
+                if (sameShort(jokerName, currentRules.bassemMostafa)) {
                   final k = matchUnitKeyGlobal(val);
                   final okSpot = val == 'إجازة' ||
-                      k == 'المنتزه' ||
-                      k == 'منفذ ميناء إسكندرية';
+                      k == currentRules.bassemMostafaUnit ||
+                      k == currentRules.bassemMostafaAltUnit;
                   if (!okSpot) {
                     widget.onNotify(
                         'تنبيه: باسم مصطفى أماكنه المنتزه ومنفذ الميناء (العجمي في أضيق الحدود) — النقل لمكان تاني للضرورة فقط',
@@ -3524,52 +4527,141 @@ class _MonthlyTabState extends State<MonthlyTab> {
     );
   }
 
+  /// ملخص الشهر قبل التصدير: الإجماليات + مين أكتر غياب + تغطيات كل جوكر.
+  Future<bool?> _showMonthSummary(List<DailyRecord> recs) {
+    int count(String t) => recs.where((r) => r.type == t).length;
+    final empIds = widget.employees.map((e) => e.id).toSet();
+    final orphan = recs
+        .where((r) => !empIds.contains(r.employeeId) && isLeaveType(r.type))
+        .length;
+    final Map<String, int> absences = {};
+    for (final r in recs.where((r) => r.type == 'غياب')) {
+      final n = shortName(r.employeeName);
+      absences[n] = (absences[n] ?? 0) + 1;
+    }
+    final topAbs = absences.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final Map<String, int> covers = {};
+    for (final r in recs) {
+      String? j;
+      if (r.coveredBy.isNotEmpty) j = shortName(r.coveredBy);
+      if (r.type == 'تكليف') j = shortName(r.employeeName);
+      if (j != null) covers[j] = (covers[j] ?? 0) + 1;
+    }
+    final coverList = covers.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final penalties = recs.where((r) => r.type == 'جزاء إداري').toList();
+
+    Widget stat(String label, int v, Color c) => Expanded(
+          child: Container(
+            margin: const EdgeInsets.all(3),
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            decoration: BoxDecoration(
+              color: c.withOpacity(0.14),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Column(children: [
+              Text('$v',
+                  style: TextStyle(
+                      fontSize: 18, fontWeight: FontWeight.bold, color: c)),
+              Text(label, style: const TextStyle(fontSize: 11)),
+            ]),
+          ),
+        );
+
+    return showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1E293B),
+        title: Text(
+          'ملخص الفترة ${formatDateIso(fromDate)} ← ${formatDateIso(toDate)}',
+          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+        ),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(children: [
+                  stat('اعتيادي', count('اعتيادي'), const Color(0xFF22C55E)),
+                  stat('عارضة', count('عارضة'), const Color(0xFF38BDF8)),
+                  stat('غياب', count('غياب'), Colors.redAccent),
+                ]),
+                Row(children: [
+                  stat('مرضي', count('مرضي'), Colors.amber),
+                  stat('جزاء إداري', penalties.length, Colors.deepOrangeAccent),
+                ]),
+                if (penalties.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  const Text('الجزاءات:',
+                      style: TextStyle(fontWeight: FontWeight.bold)),
+                  ...penalties.map((r) => Text(
+                        '• ${shortName(r.employeeName)} (${r.date})${r.penaltyReason.isNotEmpty ? ' — ${r.penaltyReason}' : ' — من غير سبب مكتوب'}',
+                        style: TextStyle(
+                            fontSize: 12,
+                            color: r.penaltyReason.isEmpty
+                                ? Colors.amber
+                                : Colors.white70),
+                      )),
+                ],
+                if (topAbs.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  const Text('أكتر غياب:',
+                      style: TextStyle(fontWeight: FontWeight.bold)),
+                  ...topAbs.take(5).map((e) => Text('• ${e.key}: ${e.value} يوم',
+                      style: const TextStyle(fontSize: 12))),
+                ],
+                const SizedBox(height: 8),
+                const Text('تغطيات كل جوكر:',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
+                if (coverList.isEmpty)
+                  const Text('مفيش تغطيات متسجلة في الفترة دي',
+                      style: TextStyle(fontSize: 12, color: Colors.white60))
+                else
+                  ...coverList.map((e) => Text('• ${e.key}: ${e.value}',
+                      style: const TextStyle(fontSize: 12))),
+                if (orphan > 0) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    'تنبيه: فيه $orphan سجل لأفراد اتمسحوا من التيم — مش هيظهروا في الشيت.',
+                    style: const TextStyle(fontSize: 12, color: Colors.amber),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                const Text(
+                  'الشيت هيتملي بـ: اعتيادي، عارضة، غياب، مرضي، والجزاء الإداري وسببه بس.',
+                  style: TextStyle(fontSize: 11, color: Colors.white60),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('رجوع')),
+          FilledButton.icon(
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.download_rounded),
+            label: const Text('تصدير الشيت'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _exportManPower() async {
     final recs = _filteredRecords();
+    final go = await _showMonthSummary(recs);
+    if (go != true) return;
     final templateBytes =
         await loadTemplateBytes('ManPower.xlsx', 'assets/manpower.xlsx');
-
-    final Map<int, Map<int, dynamic>> cellUpdates = {};
-    for (int i = 0; i < widget.employees.length; i++) {
-      final emp = widget.employees[i];
-      final empRecs = recs.where((r) => r.employeeId == emp.id).toList();
-      int annual = empRecs.where((r) => r.type == 'اعتيادي').length;
-      int casual = empRecs.where((r) => r.type == 'عارضة').length;
-      int absent = empRecs.where((r) => r.type == 'غياب').length;
-      int sick = empRecs.where((r) => r.type == 'مرضي').length;
-      int late = empRecs.where((r) => r.type == 'تأخير').length;
-      int adminPen = empRecs.where((r) => r.type == 'جزاء إداري').length;
-      String reasons = empRecs
-          .where((r) => r.type != 'تكليف')
-          .map((r) => r.penaltyReason)
-          .where((e) => e.isNotEmpty)
-          .join(' / ');
-      String notes =
-          empRecs.map((r) => r.notes).where((e) => e.isNotEmpty).join(' / ');
-
-      final row = i + 2;
-      cellUpdates[row] = {
-        1: i + 1,
-        2: emp.name,
-        3: fullUnitNameForManPower(emp.unit),
-        4: emp.gov,
-        5: annual,
-        6: casual,
-        7: absent,
-        8: sick,
-        9: late,
-        10: 0,
-        11: adminPen,
-        12: reasons,
-        13: notes,
-      };
-    }
-
-    final outBytes = patchXlsxTemplateBytes(
-      templateBytes,
-      cellUpdates,
-      minCols: 13,
-      minRows: widget.employees.length + 1,
+    final outBytes = buildManPowerBytes(
+      templateBytes: templateBytes,
+      employees: widget.employees,
+      periodRecords: recs,
     );
 
     final dir = await getA2RDirectory();
@@ -3723,6 +4815,9 @@ class TeamTab extends StatefulWidget {
   final Future<void> Function() onChanged;
   final Future<void> Function() onBackup;
   final Future<void> Function() onRestore;
+  final bool storageOk;
+  final Future<bool> Function() onGrantStorage;
+  final Future<void> Function() onOpenRules;
   final void Function(String, {bool isError}) onNotify;
 
   const TeamTab({
@@ -3732,6 +4827,9 @@ class TeamTab extends StatefulWidget {
     required this.onChanged,
     required this.onBackup,
     required this.onRestore,
+    required this.storageOk,
+    required this.onGrantStorage,
+    required this.onOpenRules,
     required this.onNotify,
   });
 
@@ -4047,8 +5145,19 @@ class _TeamTabState extends State<TeamTab> {
           ),
           title:
               Text(e.name, style: const TextStyle(fontWeight: FontWeight.bold)),
-          subtitle: Text(
-              '${e.unit} • ${e.role}${e.showInJokerTable ? ' • جدول الجواكر' : ''}'),
+          subtitle: Builder(builder: (_) {
+            final yr = DateTime.now().year;
+            final ua = usedLeaveInYear(e, widget.records, 'اعتيادي', yr);
+            final uc = usedLeaveInYear(e, widget.records, 'عارضة', yr);
+            final low = e.annualBalance - ua <= 0 || e.casualBalance - uc <= 0;
+            return Text(
+              '${e.unit} • ${e.role}${e.showInJokerTable ? ' • جدول الجواكر' : ''}\n'
+              'رصيد $yr: اعتيادي ${e.annualBalance - ua}/${e.annualBalance} (استخدم $ua) • عارضة ${e.casualBalance - uc}/${e.casualBalance} (استخدم $uc)',
+              style: TextStyle(
+                  fontSize: 12, color: low ? Colors.redAccent : null),
+            );
+          }),
+          isThreeLine: true,
           onTap: () => _openEditEmployee(context, emp: e),
           trailing: IconButton(
             icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
@@ -4062,6 +5171,11 @@ class _TeamTabState extends State<TeamTab> {
       appBar: AppBar(
         title: Text('إدارة التيم (${widget.employees.length})'),
         actions: [
+          IconButton(
+            tooltip: 'قواعد التوزيع',
+            icon: const Icon(Icons.rule_rounded),
+            onPressed: widget.onOpenRules,
+          ),
           IconButton(
             tooltip: 'حفظ نسخة احتياطية',
             icon: const Icon(Icons.backup_rounded),
@@ -4088,6 +5202,50 @@ class _TeamTabState extends State<TeamTab> {
       ),
       body: Column(
         children: [
+          if (!widget.storageOk)
+            Container(
+              margin: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Colors.redAccent.withOpacity(0.15),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.redAccent),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.warning_amber_rounded,
+                      color: Colors.redAccent, size: 20),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'النسخة الاحتياطية التلقائية متوقفة: التطبيق محتاج إذن الوصول للملفات، وإلا البيانات هتضيع لما تمسح التطبيق عشان التحديث.',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: widget.onGrantStorage,
+                    child: const Text('اسمح'),
+                  ),
+                ],
+              ),
+            )
+          else
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
+              child: Row(
+                children: [
+                  Icon(Icons.verified_rounded,
+                      color: Color(0xFF22C55E), size: 16),
+                  SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'نسخة احتياطية تلقائية كل يوم في فولدر A2R Team/Backups (آخر ١٤ يوم)',
+                      style: TextStyle(fontSize: 11, color: Colors.white60),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
             child: TextField(
@@ -4147,6 +5305,354 @@ class _TeamTabState extends State<TeamTab> {
                   ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+// ==================== 5. RULES SCREEN (قواعد التوزيع) ====================
+
+class RulesScreen extends StatefulWidget {
+  final TeamRules rules;
+  final List<String> peopleNames;
+  final List<String> jokerNames;
+  final Future<void> Function(TeamRules) onSave;
+
+  const RulesScreen({
+    super.key,
+    required this.rules,
+    required this.peopleNames,
+    required this.jokerNames,
+    required this.onSave,
+  });
+
+  @override
+  State<RulesScreen> createState() => _RulesScreenState();
+}
+
+class _RulesScreenState extends State<RulesScreen> {
+  late TeamRules r;
+  bool dirty = false;
+
+  @override
+  void initState() {
+    super.initState();
+    r = widget.rules.copy();
+  }
+
+  void _set(VoidCallback f) => setState(() {
+        f();
+        dirty = true;
+      });
+
+  List<String> _namesWith(String current) {
+    final out = <String>[];
+    for (final n in [...widget.jokerNames, ...widget.peopleNames]) {
+      if (!out.any((x) => sameShort(x, n))) out.add(n);
+    }
+    if (current.isNotEmpty && !out.any((x) => sameShort(x, current))) {
+      out.insert(0, current);
+    }
+    return out;
+  }
+
+  Widget _section(String title, String hint, List<Widget> children) => Card(
+        color: const Color(0xFF1E293B),
+        margin: const EdgeInsets.only(bottom: 12),
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(title,
+                  style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFF22C55E))),
+              if (hint.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4, bottom: 8),
+                  child: Text(hint,
+                      style:
+                          const TextStyle(fontSize: 11, color: Colors.white60)),
+                ),
+              ...children,
+            ],
+          ),
+        ),
+      );
+
+  Widget _person(String label, String value, void Function(String) onPick) {
+    final opts = _namesWith(value);
+    final cur = opts.firstWhere((x) => sameShort(x, value), orElse: () => value);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: DropdownButtonFormField<String>(
+        initialValue: opts.contains(cur) ? cur : null,
+        isExpanded: true,
+        decoration: InputDecoration(
+            labelText: label, border: const OutlineInputBorder(), isDense: true),
+        items: opts
+            .map((n) => DropdownMenuItem(value: n, child: Text(n)))
+            .toList(),
+        onChanged: (v) {
+          if (v != null) _set(() => onPick(shortName(v)));
+        },
+      ),
+    );
+  }
+
+  Widget _unit(String label, String value, void Function(String) onPick) {
+    final opts = [...baseUnitNames];
+    if (!opts.contains(value)) opts.insert(0, value);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: DropdownButtonFormField<String>(
+        initialValue: value,
+        isExpanded: true,
+        decoration: InputDecoration(
+            labelText: label, border: const OutlineInputBorder(), isDense: true),
+        items: opts
+            .map((u) => DropdownMenuItem(value: u, child: Text(u)))
+            .toList(),
+        onChanged: (v) {
+          if (v != null) _set(() => onPick(v));
+        },
+      ),
+    );
+  }
+
+  /// قائمة مرتبة: فوق/تحت/مسح + إضافة من الاختيارات.
+  Widget _ordered(String label, List<String> list, List<String> options,
+      {int? max}) {
+    final remaining =
+        options.where((o) => !list.any((x) => sameShort(x, o))).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(label, style: const TextStyle(fontSize: 12, color: Colors.white70)),
+        const SizedBox(height: 4),
+        if (list.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 6),
+            child: Text('— فاضية —',
+                style: TextStyle(fontSize: 12, color: Colors.white38)),
+          ),
+        ...List.generate(list.length, (i) {
+          return Container(
+            margin: const EdgeInsets.only(bottom: 4),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0F172A),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              children: [
+                const SizedBox(width: 10),
+                Text('${i + 1}.',
+                    style: const TextStyle(
+                        fontWeight: FontWeight.bold, color: Colors.white54)),
+                const SizedBox(width: 8),
+                Expanded(child: Text(list[i])),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.arrow_upward_rounded, size: 18),
+                  onPressed: i == 0
+                      ? null
+                      : () => _set(() {
+                            final x = list.removeAt(i);
+                            list.insert(i - 1, x);
+                          }),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.arrow_downward_rounded, size: 18),
+                  onPressed: i == list.length - 1
+                      ? null
+                      : () => _set(() {
+                            final x = list.removeAt(i);
+                            list.insert(i + 1, x);
+                          }),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.close_rounded,
+                      size: 18, color: Colors.redAccent),
+                  onPressed: () => _set(() => list.removeAt(i)),
+                ),
+              ],
+            ),
+          );
+        }),
+        if (remaining.isNotEmpty && (max == null || list.length < max))
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: remaining
+                .map((o) => ActionChip(
+                      avatar: const Icon(Icons.add_rounded, size: 16),
+                      label: Text(o, style: const TextStyle(fontSize: 12)),
+                      onPressed: () => _set(() => list.add(shortName(o))),
+                    ))
+                .toList(),
+          ),
+        const SizedBox(height: 10),
+      ],
+    );
+  }
+
+  Future<bool> _confirmLeave() async {
+    if (!dirty) return true;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1E293B),
+        title: const Text('في تعديلات مش محفوظة'),
+        content: const Text('تخرج من غير حفظ؟'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('رجوع')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('اخرج')),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final jokers = widget.jokerNames;
+    final sheet4 = companySheetJokers(jokers, r);
+    return PopScope(
+      canPop: !dirty,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        if (await _confirmLeave() && context.mounted) {
+          dirty = false;
+          Navigator.pop(context);
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('قواعد التوزيع'),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                final ok = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    backgroundColor: const Color(0xFF1E293B),
+                    title: const Text('ترجيع القواعد الأصلية'),
+                    content: const Text(
+                        'كل الأدوار والوحدات هترجع زي ما كانت في الأول. متأكد؟'),
+                    actions: [
+                      TextButton(
+                          onPressed: () => Navigator.pop(ctx, false),
+                          child: const Text('إلغاء')),
+                      FilledButton(
+                          onPressed: () => Navigator.pop(ctx, true),
+                          child: const Text('رجّعها')),
+                    ],
+                  ),
+                );
+                if (ok == true) _set(() => r = TeamRules());
+              },
+              child: const Text('الأصلي'),
+            ),
+          ],
+        ),
+        floatingActionButton: dirty
+            ? FloatingActionButton.extended(
+                backgroundColor: const Color(0xFF22C55E),
+                foregroundColor: Colors.black,
+                onPressed: () async {
+                  await widget.onSave(r);
+                  dirty = false;
+                  if (context.mounted) Navigator.pop(context);
+                },
+                icon: const Icon(Icons.check_rounded),
+                label: const Text('حفظ القواعد',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
+              )
+            : null,
+        body: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
+          children: [
+            Container(
+              padding: const EdgeInsets.all(12),
+              margin: const EdgeInsets.only(bottom: 12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF38BDF8).withOpacity(0.12),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFF38BDF8)),
+              ),
+              child: const Text(
+                'القواعد نفسها زي ما هي — هنا بتغيّر مين ماسك كل دور والوحدات. '
+                'التغيير بيأثر على الأسابيع اللي هتتولد بعد كده (أو لما تضغط «تحديث ذكي»)، '
+                'والأسابيع المحفوظة والتعديلات اليدوية مش بتتغير.',
+                style: TextStyle(fontSize: 12),
+              ),
+            ),
+            _section('شيت الجواكر للشركة',
+                'الشيت فيه ٤ جواكر بس زي القالب. رتّبهم هنا (لو فاضية بياخد أول ٤ في جدول الجواكر).',
+                [
+                  _ordered('الجواكر في الشيت (بالترتيب):', r.companyJokers,
+                      jokers,
+                      max: 4),
+                  Text('اللي هيطلع في الشيت دلوقتي: ${sheet4.join('، ')}',
+                      style: const TextStyle(
+                          fontSize: 12, color: Color(0xFF22C55E))),
+                ]),
+            _section('جوكر العجمي', 'ثابت في العجمي طول ما فيها أساسي واحد بس.', [
+              _person('الجوكر', r.jaber, (v) => r.jaber = v),
+              _unit('مكانه الثابت', r.jaberUnit, (v) => r.jaberUnit = v),
+              _unit('مكانه بعد تعيين أساسي تاني', r.jaberAltUnit,
+                  (v) => r.jaberAltUnit = v),
+              _ordered('البدلاء وقت إجازته (بالترتيب، وبعدهم أي جوكر فاضي):',
+                  r.ajamiChain, jokers),
+            ]),
+            _section('جوكر أبيس', 'بيتحرك للوحدات دي وقت الإجازة بس.', [
+              _person('الجوكر', r.mohamedAhmed, (v) => r.mohamedAhmed = v),
+              _unit('مكانه الثابت', r.mohamedBase, (v) => r.mohamedBase = v),
+              _ordered('وحدات التغطية (بالترتيب):', r.mohamedCovers,
+                  baseUnitNames),
+            ]),
+            _section('جوكر محرم بك / المنتزه',
+                'المنتزه يومين بالتناوب أسبوع وأسبوع، ومحرم بك باقي الأسبوع، ومربوط بأساسي محرم بك.',
+                [
+                  _person('الجوكر', r.bassemMohamed, (v) => r.bassemMohamed = v),
+                  _person('أساسي محرم بك المربوط بيه', r.walid,
+                      (v) => r.walid = v),
+                  _ordered('وحدات التغطية وقت الإجازة (بالترتيب):',
+                      r.bassemCovers, baseUnitNames),
+                ]),
+            _section('جوكر المنتزه', 'ثابت في المنتزه طول ما فيها أساسي واحد بس.', [
+              _person('الجوكر', r.bassemMostafa, (v) => r.bassemMostafa = v),
+              _unit('مكانه الثابت', r.bassemMostafaUnit,
+                  (v) => r.bassemMostafaUnit = v),
+              _unit('مكانه بعد تعيين أساسي تاني', r.bassemMostafaAltUnit,
+                  (v) => r.bassemMostafaAltUnit = v),
+            ]),
+            _section('التناوب أبيس / برج العرب',
+                'زرار التناوب في الأسبوع بيبدّل مكانهم. لو البرج فيها إجازة الاتنين بيروحوا البرج.',
+                [
+                  _person('الجوكر الأول', r.zakaria, (v) => r.zakaria = v),
+                  _ordered('شركاؤه في التناوب:', r.partners, jokers),
+                ]),
+            _section('المشرف', 'أبيس ٣ أيام (السبت والإثنين والأربع) ثابتة، والميناء مرة في الشهر.', [
+              _person('موظف خدمات مصر اللي بيبقى في أبيس يوم السبت',
+                  r.saturdayAbisName, (v) => r.saturdayAbisName = v),
+              _ordered('وحدات ميتجمعش منها أكتر من واحدة في الأسبوع (يوم الأحد):',
+                  r.supExclusive, baseUnitNames),
+              _ordered('الوحدات المرنة (التلات والخميس):', r.supFlex,
+                  baseUnitNames),
+            ]),
+          ],
+        ),
       ),
     );
   }
