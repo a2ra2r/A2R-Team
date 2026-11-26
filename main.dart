@@ -1229,15 +1229,23 @@ const String kRuleNotTogether = 'notTogether';
 const String kRuleLink = 'link';
 const String kRuleGroup = 'group';
 const String kRuleApart = 'apart';
+const String kRuleDayOff = 'dayOff';
+const String kRulePinUnit = 'pinUnit';
+const String kRuleMaxCover = 'maxCover';
 
 const Map<String, String> kCustomRuleTypeLabels = {
-  kRuleLink: 'ربط: فلان مربوط بفلان (لو مش في وحدته ياخد مكانه)',
-  kRuleGroup: 'مجموعة: كذا حد تيم واحد',
-  kRuleCover: 'تغطية: فلان يغطي وحدة لو فيها إجازة',
-  kRuleForbid: 'منع: فلان ميتحطش في وحدة',
-  kRuleFixedDay: 'يوم ثابت: فلان يوم كذا في وحدة كذا',
-  kRuleNotTogether: 'مايبقوش إجازة مع بعض (تنبيه بس)',
-  kRuleApart: 'مايتحطوش في نفس الوحدة (تنبيه بس)',
+  kRuleLink: 'ربط: إذا غاب موظف عن وحدته يحلّ محلّه الموظف المرتبط به',
+  kRuleGroup: 'مجموعة: عدة موظفين يعملون كفريق واحد',
+  kRuleCover: 'تغطية: يغطّي الموظف وحدة معيّنة عند وجود إجازة فيها',
+  kRuleForbid: 'منع: عدم توزيع الموظف في وحدة معيّنة',
+  kRuleFixedDay: 'يوم ثابت: يُوزَّع الموظف في وحدة محددة في يوم محدد',
+  kRuleNotTogether:
+      'عدم الإجازة معًا: تنبيه إذا أخذ موظفان إجازة في اليوم نفسه',
+  kRuleApart:
+      'عدم الجمع في وحدة واحدة: تنبيه إذا وُزّع موظفان في الوحدة نفسها',
+  kRuleDayOff: 'يوم راحة: لا يُوزَّع الموظف في يوم محدد من الأسبوع',
+  kRulePinUnit: 'تثبيت في وحدة: يبقى الموظف في وحدة واحدة طوال الأسبوع',
+  kRuleMaxCover: 'حد أقصى للتغطية: لا يغطّي الموظف أكثر من عدد محدد من الأيام في الأسبوع',
 };
 
 /// أيام الشغل (السبت ← الخميس) بأرقام DateTime.weekday.
@@ -1257,7 +1265,8 @@ class CustomRule {
   String person;
   String person2;
   String unit;
-  int weekday; // DateTime.weekday (لليوم الثابت بس)
+  int weekday; // DateTime.weekday (لليوم الثابت ويوم الراحة)
+  int maxDays; // الحد الأقصى لأيام التغطية في الأسبوع (لقاعدة الحد الأقصى بس)
   // للمجموعة (تيم واحد): اسمها وأعضاءها واختياراتها
   String label;
   List<String> members;
@@ -1273,6 +1282,7 @@ class CustomRule {
     this.person2 = '',
     this.unit = '',
     this.weekday = DateTime.saturday,
+    this.maxDays = 2,
     this.label = '',
     List<String>? members,
     this.optCover = true,
@@ -1288,6 +1298,7 @@ class CustomRule {
         'person2': person2,
         'unit': unit,
         'weekday': weekday,
+        if (type == kRuleMaxCover) 'maxDays': maxDays,
         if (type == kRuleGroup) ...{
           'label': label,
           'members': members,
@@ -1307,6 +1318,9 @@ class CustomRule {
         weekday: j['weekday'] is int
             ? j['weekday'] as int
             : int.tryParse('${j['weekday'] ?? ''}') ?? DateTime.saturday,
+        maxDays: j['maxDays'] is int
+            ? j['maxDays'] as int
+            : int.tryParse('${j['maxDays'] ?? ''}') ?? 2,
         label: '${j['label'] ?? ''}'.trim(),
         members: j['members'] is List
             ? (j['members'] as List)
@@ -1335,6 +1349,8 @@ class CustomRule {
       return uniq.length >= 2 && (optCover || optMove || optNoLeave);
     }
     if (person.trim().isEmpty) return false;
+    if (type == kRuleDayOff) return true;
+    if (type == kRuleMaxCover) return maxDays >= 1;
     if (type == kRuleNotTogether || type == kRuleLink || type == kRuleApart) {
       return person2.trim().isNotEmpty && !sameShort(person, person2);
     }
@@ -1345,26 +1361,32 @@ class CustomRule {
     final p = shortName(person);
     switch (type) {
       case kRuleLink:
-        return '$p مربوط بـ${shortName(person2)}: لو ${shortName(person2)} مش في وحدته، $p ياخد مكانه';
+        return '$p مرتبط بـ${shortName(person2)}: إذا غاب ${shortName(person2)} عن وحدته، يحلّ $p محلّه';
       case kRuleApart:
-        return '$p و${shortName(person2)} مايتحطوش في نفس الوحدة (تنبيه)';
+        return 'لا يُوزَّع $p و${shortName(person2)} في الوحدة نفسها (تنبيه)';
       case kRuleGroup:
         final opts = [
-          if (optCover) 'يغطوا بعض',
-          if (optMove) 'يتحركوا مع بعض',
-          if (optNoLeave) 'مايبقوش إجازة مع بعض',
+          if (optCover) 'يغطّي بعضهم بعضًا',
+          if (optMove) 'ينتقلون معًا',
+          if (optNoLeave) 'لا يأخذون إجازة معًا',
         ];
         final nm = label.trim().isEmpty ? 'مجموعة' : 'مجموعة «${label.trim()}»';
         return '$nm: ${members.map(shortName).join('، ')}'
             '${opts.isEmpty ? '' : ' — ${opts.join(' / ')}'}';
       case kRuleCover:
-        return '$p يغطي $unit لو فيها إجازة';
+        return 'يغطّي $p $unit عند وجود إجازة فيها';
       case kRuleForbid:
-        return '$p ميتحطش في $unit';
+        return 'لا يُوزَّع $p في $unit';
       case kRuleFixedDay:
-        return '$p يوم ${arabicWeekdays[weekday - 1]} في $unit';
+        return 'يُوزَّع $p يوم ${arabicWeekdays[weekday - 1]} في $unit';
       case kRuleNotTogether:
-        return '$p و${shortName(person2)} مايبقوش إجازة في نفس اليوم';
+        return 'لا يأخذ $p و${shortName(person2)} إجازة في اليوم نفسه';
+      case kRuleDayOff:
+        return 'يوم ${arabicWeekdays[weekday - 1]} راحة لـ$p (لا يُوزَّع)';
+      case kRulePinUnit:
+        return 'يبقى $p في $unit طوال الأسبوع';
+      case kRuleMaxCover:
+        return 'لا يغطّي $p أكثر من $maxDays ${maxDays == 1 ? 'يوم' : 'أيام'} في الأسبوع';
     }
     return p;
   }
@@ -1380,6 +1402,7 @@ void applyCustomRulesToDay({
   required DateTime dt,
   required List<DailyRecord> dayRecs,
   List<Employee> linkEmployees = const [],
+  Map<String, int>? coverUsed,
 }) {
   final active = rules.where((r) => r.enabled && r.isComplete).toList();
   if (active.isEmpty) return;
@@ -1398,11 +1421,34 @@ void applyCustomRulesToDay({
 
   String unitKey(String u) => matchUnitKeyGlobal(u) ?? u;
 
+  // 0) يوم راحة: لا يُوزَّع الموظف ذلك اليوم (يصبح احتياطي).
+  // الأولوية للقواعد الأساسية والسجلات: من عليه سجل أو تغطية أساسية لا يُلمس.
+  bool offToday(String k) => active.any((r) =>
+      r.type == kRuleDayOff &&
+      r.weekday == dt.weekday &&
+      sameShort(r.person, k));
+  for (final r in active.where((r) => r.type == kRuleDayOff)) {
+    if (r.weekday != dt.weekday) continue;
+    final k = keyFor(r.person);
+    if (k == null || recordDriven(k)) continue;
+    final cur = dayMap[k] ?? '';
+    if (cur == 'إجازة' || cur.contains('(')) continue;
+    dayMap[k] = 'احتياطي';
+  }
+
   // 1) يوم ثابت: بس لو الجوكر في مكانه الأساسي (مش متحرك لتغطية)
   for (final r in active.where((r) => r.type == kRuleFixedDay)) {
     if (r.weekday != dt.weekday) continue;
     final k = keyFor(r.person);
-    if (k == null || recordDriven(k)) continue;
+    if (k == null || recordDriven(k) || offToday(k)) continue;
+    if (dayMap[k] != bases[k]) continue;
+    dayMap[k] = r.unit;
+  }
+
+  // 1ب) تثبيت في وحدة: يبقى في الوحدة طوال الأسبوع (إن كان في مكانه الأساسي)
+  for (final r in active.where((r) => r.type == kRulePinUnit)) {
+    final k = keyFor(r.person);
+    if (k == null || recordDriven(k) || offToday(k)) continue;
     if (dayMap[k] != bases[k]) continue;
     dayMap[k] = r.unit;
   }
@@ -1417,7 +1463,7 @@ void applyCustomRulesToDay({
     if (leaves.isEmpty) continue;
     if (leaves.every((x) => x.coveredBy.trim().isNotEmpty)) continue;
     final k = keyFor(r.person);
-    if (k == null || recordDriven(k)) continue;
+    if (k == null || recordDriven(k) || offToday(k)) continue;
     final cur = dayMap[k] ?? '';
     if (cur == 'إجازة' || cur.contains('(')) continue;
     final covered = dayMap.entries.any((e) =>
@@ -1429,7 +1475,7 @@ void applyCustomRulesToDay({
   }
 
   bool isFree(String k) {
-    if (recordDriven(k)) return false;
+    if (recordDriven(k) || offToday(k)) return false;
     final cur = dayMap[k] ?? '';
     if (cur == 'إجازة' || cur.contains('(')) return false;
     return cur == bases[k];
@@ -1524,6 +1570,23 @@ void applyCustomRulesToDay({
     if (matchUnitKeyGlobal(cur) == unitKey(r.unit) ||
         normalizeAr(cur) == normalizeAr(r.unit)) {
       dayMap[k] = 'احتياطي';
+    }
+  }
+
+  // 4) حد أقصى للتغطية: بعد استنفاد الأيام يعود الموظف إلى مكانه الأساسي.
+  // التغطية المسجلة في اليومية (coveredBy) لا تُلغى، لكنها تُحتسب.
+  if (coverUsed != null) {
+    for (final r in active.where((r) => r.type == kRuleMaxCover)) {
+      final k = keyFor(r.person);
+      if (k == null) continue;
+      if (!(dayMap[k] ?? '').contains('تغطية')) continue;
+      final used = coverUsed[k] ?? 0;
+      if (used >= r.maxDays && !recordDriven(k)) {
+        final base = bases[k] ?? '';
+        dayMap[k] = base.isEmpty ? 'احتياطي' : base;
+      } else {
+        coverUsed[k] = used + 1;
+      }
     }
   }
 }
@@ -2020,6 +2083,7 @@ Map<String, String> buildSmartDayJokerMap({
   required List<DailyRecord> records,
   required bool rotationSwapped,
   TeamRules? rules,
+  Map<String, int>? coverUsed,
 }) {
   final R = (rules ?? currentRules)
       .resolvedFor([...jokerNames, ...employees.map((e) => e.name)]);
@@ -2231,13 +2295,33 @@ Map<String, String> buildSmartDayJokerMap({
     }
   }
 
+  // حد أقصى للتغطية: نحسب أيام التغطية السابقة في نفس الأسبوع (السبت ← اليوم)
+  var used = coverUsed;
+  if (used == null &&
+      R.custom.any((r) =>
+          r.enabled && r.isComplete && r.type == kRuleMaxCover)) {
+    used = <String, int>{};
+    for (var i = 0; i < dayIdx; i++) {
+      buildSmartDayJokerMap(
+        dt: DateTime(sat.year, sat.month, sat.day + i),
+        jokerNames: jokerNames,
+        employees: employees,
+        records: records,
+        rotationSwapped: rotationSwapped,
+        rules: R,
+        coverUsed: used,
+      );
+    }
+  }
+
   applyCustomRulesToDay(
       dayMap: dayMap,
       bases: bases,
       rules: R.custom,
       dt: dt,
       dayRecs: dayRecs,
-      linkEmployees: employees);
+      linkEmployees: employees,
+      coverUsed: used);
   return dayMap;
 }
 
@@ -3342,15 +3426,15 @@ class _MainHomeScreenState extends State<MainHomeScreen>
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF1E293B),
-        title: const Text('قواعد التوزيع فاضية',
+        title: const Text('قواعد التوزيع فارغة',
             style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
         content: const Text(
-            'النسخة دي رجّعت الأفراد والسجلات، بس مفيهاش قواعد التوزيع (أسماء الجواكر والمشرف وقاعدة السبت…) — غالباً نسخة قديمة.\n\n'
-            'لازم تختار الأسماء في شاشة «قواعد التوزيع» قبل ما تطلّع شيت الجواكر أو المشرف، وإلا التوزيع الذكي مش هيحط حد في مكانه.'),
+            'أعادت هذه النسخة الأفراد والسجلات، لكنها لا تتضمن قواعد التوزيع (أسماء الجواكر والمشرف وقاعدة السبت…)، وغالبًا هي نسخة قديمة.\n\n'
+            'يجب اختيار الأسماء في شاشة «قواعد التوزيع» قبل إصدار شيت الجواكر أو المشرف، وإلا لن يضع التوزيع الذكي أحدًا في مكانه.'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('بعدين')),
+              child: const Text('لاحقًا')),
           FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
               child: const Text('افتح القواعد')),
@@ -6074,7 +6158,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
         title: const Text('إعادة توليد الأسبوع',
             style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
         content: const Text(
-            'فيه تعديلات يدوية على جدول هذا الأسبوع. إعادة التوليد هتستبدلها بالتوزيع الذكي. متأكد؟'),
+            'توجد تعديلات يدوية على جدول هذا الأسبوع. ستُستبدل بالتوزيع الذكي عند إعادة التوليد. هل أنت متأكد؟'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
@@ -6146,7 +6230,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
         list.where((m) => normalizeAr(m.unit) == normalizeAr('أبيس')).length;
     if (abisCount != 3) {
       warnings.add(
-          'قاعدة المشرف: المفروض 3 أيام في أبيس (الحالي: $abisCount أيام)');
+          'قاعدة المشرف: المطلوب 3 أيام في أبيس (الحالي: $abisCount أيام)');
     }
 
     final foundExclusive = <String>{};
@@ -6225,7 +6309,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
     }
     sb.writeln('\n━━━━━━━━━━━━━━━━\n⚡ *A2R Team*');
     await shareTextToWhatsApp(sb.toString());
-    widget.onNotify('اتنسخ الجدول الأسبوعي — اختار واتساب من القايمة 📋');
+    widget.onNotify('نُسخ الجدول الأسبوعي — اختر واتساب من القائمة 📋');
   }
 
   Map<String, Map<String, String>> _generateSmartWeek() {
@@ -6630,7 +6714,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
         title: const Text('جداول الخميس الأسبوعية'),
         actions: [
           IconButton(
-            tooltip: 'ابعت الجدول واتساب',
+            tooltip: 'أرسل الجدول عبر واتساب',
             icon: const Icon(Icons.share_rounded, color: Color(0xFF22C55E)),
             onPressed: _copyWeeklyWhatsApp,
           ),
@@ -8529,16 +8613,16 @@ class _RulesScreenState extends State<RulesScreen> {
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF1E293B),
         title: const Text('إلغاء القاعدة'),
-        content: Text('$what\n\nالقاعدة دي هتتلغي ومش هتأثر على التوزيع. '
-            'تقدر ترجّعها بعد كده باختيار الاسم تاني.'),
+        content: Text('$what\n\nستُلغى هذه القاعدة ولن تؤثر على التوزيع. '
+            'يمكنك استرجاعها لاحقًا باختيار الاسم مرة أخرى.'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('لأ')),
+              child: const Text('لا')),
           FilledButton(
               style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('ألغيها')),
+              child: const Text('إلغاء القاعدة')),
         ],
       ),
     );
@@ -8547,10 +8631,10 @@ class _RulesScreenState extends State<RulesScreen> {
     _set(clear);
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text('اتلغت: $what — متنساش «حفظ القواعد»'),
+      content: Text('أُلغيت: $what — لا تنسَ الضغط على «حفظ القواعد»'),
       duration: const Duration(seconds: 6),
       action: SnackBarAction(
-        label: 'رجّعها',
+        label: 'تراجع',
         onPressed: () {
           if (mounted) _set(() => r = before);
         },
@@ -8595,7 +8679,7 @@ class _RulesScreenState extends State<RulesScreen> {
                 const Padding(
                   padding: EdgeInsets.only(top: 4),
                   child: Text(
-                      'القاعدة دي ملغية — مش بتأثر على التوزيع. ترجع لو اخترت الاسم تاني.',
+                      'هذه القاعدة ملغاة ولا تؤثر على التوزيع. تعود إذا اخترت الاسم مرة أخرى.',
                       style: TextStyle(fontSize: 11, color: Colors.amber)),
                 ),
               if (hint.isNotEmpty)
@@ -8664,7 +8748,7 @@ class _RulesScreenState extends State<RulesScreen> {
         if (list.isEmpty)
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 6),
-            child: Text('— فاضية —',
+            child: Text('— فارغة —',
                 style: TextStyle(fontSize: 12, color: Colors.white38)),
           ),
         ...List.generate(list.length, (i) {
@@ -8732,15 +8816,15 @@ class _RulesScreenState extends State<RulesScreen> {
   Widget _customSection() {
     return _section(
       'قواعد إضافية',
-      'قواعد بتضيفها بنفسك. القواعد الأساسية اللي تحت ليها الأولوية، '
-          'وأي حد عليه سجل في اليومية (إجازة/تكليف/تغطية) مش بيتلمس. '
-          'التغطية والمنع واليوم الثابت والربط والمجموعة بيشتغلوا على جدول الجواكر. '
-          'أي قاعدة (أساسية أو إضافية) تقدر تلغيها من زرار 🗑.',
+      'قواعد تضيفها بنفسك. للقواعد الأساسية الموضحة أدناه الأولوية، '
+          'ولا يُعدَّل أي موظف عليه سجل في اليومية (إجازة أو تكليف أو تغطية). '
+          'تعمل قواعد التغطية والمنع واليوم الثابت والربط والمجموعة على جدول الجواكر. '
+          'يمكنك إلغاء أي قاعدة (أساسية أو إضافية) بزر 🗑.',
       [
         if (r.custom.isEmpty)
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 6),
-            child: Text('— مفيش قواعد إضافية —',
+            child: Text('— لا توجد قواعد إضافية —',
                 style: TextStyle(fontSize: 12, color: Colors.white38)),
           ),
         ...r.custom.map((c) => Container(
@@ -8770,7 +8854,7 @@ class _RulesScreenState extends State<RulesScreen> {
                                         ? Colors.white
                                         : Colors.white38)),
                             if (!c.isComplete)
-                              const Text('ناقصة — اضغط عليها وكمّلها',
+                              const Text('غير مكتملة، اضغط عليها لإكمالها',
                                   style: TextStyle(
                                       fontSize: 11, color: Colors.redAccent)),
                           ],
@@ -8784,7 +8868,7 @@ class _RulesScreenState extends State<RulesScreen> {
                     onPressed: () => _editCustom(c),
                   ),
                   IconButton(
-                    tooltip: 'مسح',
+                    tooltip: 'حذف',
                     icon: const Icon(Icons.delete_outline_rounded,
                         size: 18, color: Colors.redAccent),
                     onPressed: () => _deleteRule(c.describe,
@@ -8871,13 +8955,13 @@ class _RulesScreenState extends State<RulesScreen> {
                     TextFormField(
                       initialValue: c.label,
                       decoration: const InputDecoration(
-                          labelText: 'اسم المجموعة (اختياري) — مثلاً: تيم محرم بك',
+                          labelText: 'اسم المجموعة (اختياري)، مثل: فريق محرم بك',
                           border: OutlineInputBorder(),
                           isDense: true),
                       onChanged: (v) => setD(() => c.label = v),
                     ),
                     const SizedBox(height: 10),
-                    const Text('أعضاء المجموعة (٢ أو أكتر):',
+                    const Text('أعضاء المجموعة (اثنان أو أكثر):',
                         style: TextStyle(fontSize: 12, color: Colors.white70)),
                     const SizedBox(height: 4),
                     Wrap(
@@ -8911,10 +8995,10 @@ class _RulesScreenState extends State<RulesScreen> {
                       dense: true,
                       value: c.optCover,
                       onChanged: (v) => setD(() => c.optCover = v),
-                      title: const Text('يغطوا بعض',
+                      title: const Text('يغطّي بعضهم بعضًا',
                           style: TextStyle(fontSize: 13)),
                       subtitle: const Text(
-                          'لو واحد إجازة ومحدش متسجل بيغطيه، جوكر فاضي من المجموعة ياخد مكانه',
+                          'إذا كان أحدهم في إجازة ولم يُسجَّل من يغطّيه، يحلّ محلّه جوكر متاح من المجموعة',
                           style: TextStyle(fontSize: 11)),
                     ),
                     SwitchListTile(
@@ -8922,10 +9006,10 @@ class _RulesScreenState extends State<RulesScreen> {
                       dense: true,
                       value: c.optMove,
                       onChanged: (v) => setD(() => c.optMove = v),
-                      title: const Text('يتحركوا مع بعض',
+                      title: const Text('ينتقلون معًا',
                           style: TextStyle(fontSize: 13)),
                       subtitle: const Text(
-                          'لو واحد من الجواكر راح يغطي وحدة، الباقيين الفاضيين يروحوا معاه',
+                          'إذا ذهب أحد الجواكر لتغطية وحدة، ينتقل معه الباقون المتاحون',
                           style: TextStyle(fontSize: 11)),
                     ),
                     SwitchListTile(
@@ -8933,30 +9017,30 @@ class _RulesScreenState extends State<RulesScreen> {
                       dense: true,
                       value: c.optNoLeave,
                       onChanged: (v) => setD(() => c.optNoLeave = v),
-                      title: const Text('مايبقوش إجازة مع بعض',
+                      title: const Text('لا يأخذون إجازة معًا',
                           style: TextStyle(fontSize: 13)),
                       subtitle: const Text(
-                          'تحذير لو اتنين منهم اتسجلوا إجازة في نفس اليوم',
+                          'تنبيه إذا سُجّلت إجازة لاثنين منهم في اليوم نفسه',
                           style: TextStyle(fontSize: 11)),
                     ),
                   ] else ...[
                   personBox(
                       c.type == kRuleLink
-                          ? 'مين اللي هياخد المكان (جوكر)'
+                          ? 'الجوكر الذي سيحلّ محلّه'
                           : twoPeople
-                              ? 'الأول'
-                              : 'مين',
+                              ? 'الموظف الأول'
+                              : 'الموظف',
                       c.person,
                       (v) => c.person = v,
                       jokerFirst),
                   const SizedBox(height: 10),
                   if (twoPeople)
                     personBox(
-                        c.type == kRuleLink ? 'مربوط بمين' : 'التاني',
+                        c.type == kRuleLink ? 'مرتبط بـ' : 'الموظف الثاني',
                         c.person2,
                         (v) => c.person2 = v,
                         _namesWith(c.person2))
-                  else
+                  else if (c.type != kRuleDayOff && c.type != kRuleMaxCover)
                     DropdownButtonFormField<String>(
                       initialValue:
                           baseUnitNames.contains(c.unit) ? c.unit : null,
@@ -8970,7 +9054,7 @@ class _RulesScreenState extends State<RulesScreen> {
                           .toList(),
                       onChanged: (v) => setD(() => c.unit = v ?? ''),
                     ),
-                  if (c.type == kRuleFixedDay) ...[
+                  if (c.type == kRuleFixedDay || c.type == kRuleDayOff) ...[
                     const SizedBox(height: 10),
                     DropdownButtonFormField<int>(
                       initialValue: kWorkWeekdays.contains(c.weekday)
@@ -8988,10 +9072,27 @@ class _RulesScreenState extends State<RulesScreen> {
                           setD(() => c.weekday = v ?? DateTime.saturday),
                     ),
                   ],
+                  if (c.type == kRuleMaxCover) ...[
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<int>(
+                      initialValue: (c.maxDays >= 1 && c.maxDays <= 5)
+                          ? c.maxDays
+                          : 2,
+                      decoration: const InputDecoration(
+                          labelText: 'الحد الأقصى لأيام التغطية في الأسبوع',
+                          border: OutlineInputBorder(),
+                          isDense: true),
+                      items: [1, 2, 3, 4, 5]
+                          .map((d) => DropdownMenuItem(
+                              value: d, child: Text('$d')))
+                          .toList(),
+                      onChanged: (v) => setD(() => c.maxDays = v ?? 2),
+                    ),
+                  ],
                   ],
                   const SizedBox(height: 10),
                   Text(
-                    c.isComplete ? 'القاعدة: ${c.describe}' : 'كمّل الاختيارات',
+                    c.isComplete ? 'القاعدة: ${c.describe}' : 'أكمل الاختيارات',
                     style: TextStyle(
                         fontSize: 12,
                         color: c.isComplete
@@ -9002,22 +9103,46 @@ class _RulesScreenState extends State<RulesScreen> {
                     const Padding(
                       padding: EdgeInsets.only(top: 6),
                       child: Text(
-                          'زي قاعدة جوكر محرم بك وأساسي محرم بك: لو التاني إجازة أو عليه تكليف أو اتحرك من مكانه، '
-                          'الأول (لو جوكر وفاضي) بيروح وحدته تغطية. أي سجل في اليومية ليه الأولوية.',
+                          'مثل قاعدة جوكر محرم بك والموظف الأساسي لمحرم بك: إذا كان الثاني في إجازة أو مُكلَّفًا أو انتقل من مكانه، '
+                          'ينتقل الأول (إن كان جوكر ومتاحًا) إلى وحدته للتغطية. وأي سجل في اليومية له الأولوية.',
+                          style: TextStyle(fontSize: 11, color: Colors.white54)),
+                    ),
+                  if (c.type == kRuleDayOff)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 6),
+                      child: Text(
+                          'في اليوم المحدد لا يُوزَّع الموظف ويصبح «احتياطي». '
+                          'للقواعد الأساسية والسجلات (إجازة أو تكليف أو تغطية مسجلة) الأولوية.',
+                          style: TextStyle(fontSize: 11, color: Colors.white54)),
+                    ),
+                  if (c.type == kRulePinUnit)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 6),
+                      child: Text(
+                          'يبقى الموظف في الوحدة المحددة كل أيام الأسبوع ما دام في مكانه الأساسي. '
+                          'للقواعد الأساسية والسجلات الأولوية.',
+                          style: TextStyle(fontSize: 11, color: Colors.white54)),
+                    ),
+                  if (c.type == kRuleMaxCover)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 6),
+                      child: Text(
+                          'يُحتسب عدد أيام التغطية من السبت. بعد بلوغ الحد يعود الموظف إلى مكانه الأساسي في باقي الأسبوع. '
+                          'التغطية المسجلة في اليومية لا تُلغى.',
                           style: TextStyle(fontSize: 11, color: Colors.white54)),
                     ),
                   if (c.type == kRuleApart)
                     const Padding(
                       padding: EdgeInsets.only(top: 6),
                       child: Text(
-                          'تنبيه بس: لو الاتنين طلعوا في نفس الوحدة في نفس اليوم يظهر تحذير واليوم يتلون أحمر.',
+                          'تنبيه فقط: إذا وُزّع الاثنان في الوحدة نفسها في اليوم نفسه يظهر تحذير ويتلوّن اليوم بالأحمر.',
                           style: TextStyle(fontSize: 11, color: Colors.white54)),
                     ),
                   if (c.type == kRuleNotTogether)
                     const Padding(
                       padding: EdgeInsets.only(top: 6),
                       child: Text(
-                          'دي تنبيه بس: لما الاتنين يتسجلوا إجازة في نفس اليوم يظهرلك تحذير، ومش بتمنع التسجيل.',
+                          'تنبيه فقط: إذا سُجّلت إجازة للاثنين في اليوم نفسه يظهر تحذير، ولا يمنع ذلك التسجيل.',
                           style: TextStyle(fontSize: 11, color: Colors.white54)),
                     ),
                 ],
@@ -9030,7 +9155,7 @@ class _RulesScreenState extends State<RulesScreen> {
                 child: const Text('إلغاء')),
             FilledButton(
               onPressed: c.isComplete ? () => Navigator.pop(ctx, c) : null,
-              child: const Text('تمام'),
+              child: const Text('موافق'),
             ),
           ],
         );
@@ -9053,15 +9178,15 @@ class _RulesScreenState extends State<RulesScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF1E293B),
-        title: const Text('في تعديلات مش محفوظة'),
-        content: const Text('تخرج من غير حفظ؟'),
+        title: const Text('توجد تعديلات غير محفوظة'),
+        content: const Text('هل تريد الخروج دون حفظ؟'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('رجوع')),
+              child: const Text('بقاء')),
           FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('اخرج')),
+              child: const Text('خروج')),
         ],
       ),
     );
@@ -9091,16 +9216,16 @@ class _RulesScreenState extends State<RulesScreen> {
                   context: context,
                   builder: (ctx) => AlertDialog(
                     backgroundColor: const Color(0xFF1E293B),
-                    title: const Text('إلغاء التعديلات'),
+                    title: const Text('التراجع عن التعديلات'),
                     content: const Text(
-                        'كل اللي غيرته في الشاشة دي هيرجع زي المحفوظ. متأكد؟'),
+                        'سيعود كل ما غيّرته في هذه الشاشة إلى آخر نسخة محفوظة. هل أنت متأكد؟'),
                     actions: [
                       TextButton(
                           onPressed: () => Navigator.pop(ctx, false),
                           child: const Text('إلغاء')),
                       FilledButton(
                           onPressed: () => Navigator.pop(ctx, true),
-                          child: const Text('رجّعها')),
+                          child: const Text('تراجع')),
                     ],
                   ),
                 );
@@ -9141,9 +9266,9 @@ class _RulesScreenState extends State<RulesScreen> {
                 border: Border.all(color: const Color(0xFF38BDF8)),
               ),
               child: const Text(
-                'القواعد نفسها زي ما هي — هنا بتغيّر مين ماسك كل دور والوحدات. '
-                'التغيير بيأثر على الأسابيع اللي هتتولد بعد كده (أو لما تضغط «تحديث ذكي»)، '
-                'والأسابيع المحفوظة والتعديلات اليدوية مش بتتغير.',
+                'القواعد نفسها ثابتة، وهنا تحدّد من يتولّى كل دور والوحدات. '
+                'يسري التغيير على الأسابيع التي تُنشأ لاحقًا (أو عند الضغط على «تحديث ذكي»)، '
+                'ولا يؤثر على الأسابيع المحفوظة ولا على التعديلات اليدوية.',
                 style: TextStyle(fontSize: 12),
               ),
             ),
@@ -9170,8 +9295,8 @@ class _RulesScreenState extends State<RulesScreen> {
                   border: Border.all(color: Colors.redAccent),
                 ),
                 child: Text(
-                  'أسماء في القواعد مش موجودة في التيم (القاعدة بتاعتهم مش هتشتغل): '
-                  '${missing.join('، ')}. اختار الاسم الصح من القايمة.',
+                  'أسماء في القواعد غير موجودة في الفريق (لن تعمل القواعد الخاصة بها): '
+                  '${missing.join('، ')}. اختر الاسم الصحيح من القائمة.',
                   style: const TextStyle(fontSize: 12),
                 ),
               );
@@ -9186,29 +9311,29 @@ class _RulesScreenState extends State<RulesScreen> {
                   border: Border.all(color: Colors.amber),
                 ),
                 child: const Text(
-                  'القواعد فاضية — مفيش أسماء متحددة لأي دور. '
-                  'لو رجّعت نسخة احتياطية من النسخة 2 أو 3 القواعد بترجع لوحدها. '
-                  'لو لأ، اختار مين ماسك كل دور تحت واضغط «حفظ القواعد».',
+                  'القواعد فارغة: لا توجد أسماء محددة لأي دور. '
+                  'إذا استرجعت نسخة احتياطية من الإصدار 2 أو 3 فستعود القواعد تلقائيًا. '
+                  'وإن لم يكن كذلك، فاختر من يتولى كل دور أدناه ثم اضغط «حفظ القواعد».',
                   style: TextStyle(fontSize: 12),
                 ),
               ),
             _customSection(),
             _section('شيت الجواكر للشركة',
-                'الشيت فيه ٤ جواكر بس زي القالب. رتّبهم هنا (لو فاضية بياخد أول ٤ في جدول الجواكر).',
+                'يتضمن الشيت أربعة جواكر فقط كما في القالب. رتّبهم هنا (وإن تُركت فارغة تؤخذ أول أربعة أسماء من جدول الجواكر).',
                 [
                   _ordered('الجواكر في الشيت (بالترتيب):', r.companyJokers,
                       jokers,
                       max: 4),
-                  Text('اللي هيطلع في الشيت دلوقتي: ${sheet4.join('، ')}',
+                  Text('ما سيظهر في الشيت حاليًا: ${sheet4.join('، ')}',
                       style: const TextStyle(
                           fontSize: 12, color: Color(0xFF22C55E))),
                 ]),
-            _section('جوكر العجمي', 'ثابت في العجمي طول ما فيها أساسي واحد بس.', [
+            _section('جوكر العجمي', 'ثابت في العجمي ما دام فيها موظف أساسي واحد فقط.', [
               _person('الجوكر', r.ajamiJoker, (v) => r.ajamiJoker = v),
-              _unit('مكانه الثابت', r.ajamiJokerUnit, (v) => r.ajamiJokerUnit = v),
-              _unit('مكانه بعد تعيين أساسي تاني', r.ajamiJokerAltUnit,
+              _unit('موقعه الثابت', r.ajamiJokerUnit, (v) => r.ajamiJokerUnit = v),
+              _unit('موقعه بعد تعيين موظف أساسي آخر', r.ajamiJokerAltUnit,
                   (v) => r.ajamiJokerAltUnit = v),
-              _ordered('البدلاء وقت إجازته (بالترتيب، وبعدهم أي جوكر فاضي):',
+              _ordered('البدلاء وقت إجازته (بالترتيب، ثم أي جوكر متاح):',
                   r.ajamiChain, jokers),
             ],
                 deleted: r.ajamiJoker.trim().isEmpty,
@@ -9216,19 +9341,19 @@ class _RulesScreenState extends State<RulesScreen> {
                   r.ajamiJoker = '';
                   r.ajamiChain.clear();
                 }),
-            _section('جوكر أبيس', 'بيتحرك للوحدات دي وقت الإجازة بس.', [
+            _section('جوكر أبيس', 'ينتقل إلى هذه الوحدات وقت الإجازة فقط.', [
               _person('الجوكر', r.abisJoker, (v) => r.abisJoker = v),
-              _unit('مكانه الثابت', r.abisJokerBase, (v) => r.abisJokerBase = v),
+              _unit('موقعه الثابت', r.abisJokerBase, (v) => r.abisJokerBase = v),
               _ordered('وحدات التغطية (بالترتيب):', r.abisJokerCovers,
                   baseUnitNames),
             ],
                 deleted: r.abisJoker.trim().isEmpty,
                 onDelete: () => r.abisJoker = ''),
             _section('جوكر محرم بك / المنتزه',
-                'المنتزه يومين بالتناوب أسبوع وأسبوع، ومحرم بك باقي الأسبوع، ومربوط بأساسي محرم بك.',
+                'يعمل في المنتزه يومين بالتناوب أسبوعًا بعد أسبوع، وفي محرم بك باقي الأسبوع، وهو مرتبط بالموظف الأساسي لمحرم بك.',
                 [
                   _person('الجوكر', r.moharamJoker, (v) => r.moharamJoker = v),
-                  _person('أساسي محرم بك المربوط بيه', r.moharamBasic,
+                  _person('الموظف الأساسي لمحرم بك المرتبط به', r.moharamBasic,
                       (v) => r.moharamBasic = v),
                   _ordered('وحدات التغطية وقت الإجازة (بالترتيب):',
                       r.moharamJokerCovers, baseUnitNames),
@@ -9239,17 +9364,17 @@ class _RulesScreenState extends State<RulesScreen> {
                   r.moharamJoker = '';
                   r.moharamBasic = '';
                 }),
-            _section('جوكر المنتزه', 'ثابت في المنتزه طول ما فيها أساسي واحد بس.', [
+            _section('جوكر المنتزه', 'ثابت في المنتزه ما دام فيها موظف أساسي واحد فقط.', [
               _person('الجوكر', r.montazaJoker, (v) => r.montazaJoker = v),
-              _unit('مكانه الثابت', r.montazaJokerUnit,
+              _unit('موقعه الثابت', r.montazaJokerUnit,
                   (v) => r.montazaJokerUnit = v),
-              _unit('مكانه بعد تعيين أساسي تاني', r.montazaJokerAltUnit,
+              _unit('موقعه بعد تعيين موظف أساسي آخر', r.montazaJokerAltUnit,
                   (v) => r.montazaJokerAltUnit = v),
             ],
                 deleted: r.montazaJoker.trim().isEmpty,
                 onDelete: () => r.montazaJoker = ''),
             _section('التناوب أبيس / برج العرب',
-                'زرار التناوب في الأسبوع بيبدّل مكانهم. لو البرج فيها إجازة الاتنين بيروحوا البرج.',
+                'زر التناوب في الأسبوع يبدّل أماكنهم. إذا كانت في البرج إجازة، يذهب الاثنان إلى البرج.',
                 [
                   _person('الجوكر الأول', r.rotationLead, (v) => r.rotationLead = v),
                   _ordered('شركاؤه في التناوب:', r.partners, jokers),
@@ -9261,24 +9386,24 @@ class _RulesScreenState extends State<RulesScreen> {
                 }),
             _section(
                 'قاعدة السبت (خدمات مصر ← أبيس)',
-                'السبت مجمع خدمات مصر إجازة رسمية، والموظف ده بيكون في أبيس. '
-                    'وعلشان كده المشرف مبيروحش أبيس يوم السبت طول ما الموظف ده موجود، '
-                    'ولو غايب المشرف بيفضل في أبيس.',
+                'يوم السبت إجازة رسمية في مجمع خدمات مصر، ويكون هذا الموظف في أبيس. '
+                    'لذلك لا يذهب المشرف إلى أبيس يوم السبت ما دام الموظف موجودًا، '
+                    'وإذا غاب بقي المشرف في أبيس.',
                 [
-                  _person('موظف خدمات مصر اللي بيبقى في أبيس يوم السبت',
+                  _person('موظف خدمات مصر الذي يعمل في أبيس يوم السبت',
                       r.saturdayAbisName, (v) => r.saturdayAbisName = v),
                 ],
                 deleted: r.saturdayAbisName.trim().isEmpty,
                 onDelete: () => r.saturdayAbisName = ''),
             _section(
                 'المشرف',
-                'ثابت: أبيس ٣ أيام (السبت والإثنين والأربع)، والميناء مرة في الشهر، '
-                    'ولو ${r.abisJoker.isEmpty ? 'جوكر أبيس' : shortName(r.abisJoker)} برة أبيس المشرف بيروح أبيس، '
-                    'ومبيروحش محرم بك يوم ما ${r.moharamJoker.isEmpty ? 'جوكر محرم بك' : shortName(r.moharamJoker)} فيها.',
+                'ثابت: أبيس ثلاثة أيام (السبت والإثنين والأربعاء)، والميناء مرة في الشهر. '
+                    'وإذا كان ${r.abisJoker.isEmpty ? 'جوكر أبيس' : shortName(r.abisJoker)} خارج أبيس يذهب المشرف إلى أبيس، '
+                    'ولا يذهب إلى محرم بك في اليوم الذي يكون فيه ${r.moharamJoker.isEmpty ? 'جوكر محرم بك' : shortName(r.moharamJoker)} هناك.',
                 [
-              _ordered('وحدات ميتجمعش منها أكتر من واحدة في الأسبوع (يوم الأحد):',
+              _ordered('وحدات لا يُجمع منها أكثر من وحدة في الأسبوع (يوم الأحد):',
                   r.supExclusive, baseUnitNames),
-              _ordered('الوحدات المرنة (التلات والخميس):', r.supFlex,
+              _ordered('الوحدات المرنة (الثلاثاء والخميس):', r.supFlex,
                   baseUnitNames),
             ]),
           ],
