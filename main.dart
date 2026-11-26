@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -940,8 +941,121 @@ Future<void> openSpreadsheetFile(
   }
 }
 
+// ==================== صورة الشيت (نفس شكل قالب الشركة) ====================
+/// بيرسم الجدول كصورة PNG مقصوصة على قد البيانات بس، من نفس البيانات
+/// اللي رايحة للإكسل. العمود الأول على اليمين (RTL) زي الشيت.
+Future<List<int>> renderTableImagePng({
+  required List<String> headers,
+  required List<List<String>> rows,
+}) async {
+  const double scale = 2.0;
+  const double pad = 14;
+  const double rowH = 54;
+  const double fontSize = 22;
+  const double border = 3;
+  const Color headerBg = Color(0xFF4472C4);
+  const Color stripeBg = Color(0xFFD9E1F2);
+
+  TextPainter makePainter(String text, Color color) {
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          color: color,
+          fontSize: fontSize,
+          fontWeight: FontWeight.bold,
+        ),
+      ),
+      textDirection: TextDirection.rtl,
+      textAlign: TextAlign.center,
+      maxLines: 1,
+    );
+    tp.layout();
+    return tp;
+  }
+
+  final cols = headers.length;
+  final widths = List<double>.filled(cols, 0);
+  for (var c = 0; c < cols; c++) {
+    var w = makePainter(headers[c], Colors.white).width;
+    for (final r in rows) {
+      final cw = makePainter(c < r.length ? r[c] : '', Colors.black).width;
+      if (cw > w) w = cw;
+    }
+    widths[c] = w + 44;
+    if (widths[c] < 70) widths[c] = 70;
+  }
+
+  final tableW = widths.fold<double>(0, (a, b) => a + b);
+  final tableH = rowH * (rows.length + 1);
+  final totalW = tableW + pad * 2;
+  final totalH = tableH + pad * 2;
+
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+  canvas.scale(scale);
+  canvas.drawRect(Rect.fromLTWH(0, 0, totalW, totalH),
+      Paint()..color = Colors.white);
+
+  final borderPaint = Paint()
+    ..color = Colors.black
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = border;
+
+  for (var r = 0; r <= rows.length; r++) {
+    final top = pad + r * rowH;
+    var right = totalW - pad;
+    for (var c = 0; c < cols; c++) {
+      final left = right - widths[c];
+      final rect = Rect.fromLTRB(left, top, right, top + rowH);
+      final isHeader = r == 0;
+      final bg = isHeader
+          ? headerBg
+          : ((r - 1) % 2 == 0 ? stripeBg : Colors.white);
+      canvas.drawRect(rect, Paint()..color = bg);
+      canvas.drawRect(rect, borderPaint);
+      final text = isHeader
+          ? headers[c]
+          : (c < rows[r - 1].length ? rows[r - 1][c] : '');
+      final tp = makePainter(text, isHeader ? Colors.white : Colors.black);
+      tp.paint(
+        canvas,
+        Offset(left + (widths[c] - tp.width) / 2, top + (rowH - tp.height) / 2),
+      );
+      right = left;
+    }
+  }
+
+  final picture = recorder.endRecording();
+  final image =
+      await picture.toImage((totalW * scale).ceil(), (totalH * scale).ceil());
+  final bd = await image.toByteData(format: ui.ImageByteFormat.png);
+  if (bd == null) throw Exception('png encode failed');
+  return bd.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes);
+}
+
+/// بيحفظ صورة الشيت جنب ملف الإكسل. لو حصل أي خطأ بيرجع null
+/// والإكسل بيتصدر عادي من غير الصورة.
+Future<String?> saveSheetImage({
+  required Directory dir,
+  required String xlsxFileName,
+  required List<String> headers,
+  required List<List<String>> rows,
+}) async {
+  try {
+    final png = await renderTableImagePng(headers: headers, rows: rows);
+    final imgName = xlsxFileName.replaceAll(RegExp(r'\.xlsx$'), '.png');
+    final f = File('${dir.path}/$imgName');
+    await f.writeAsBytes(png);
+    return f.path;
+  } catch (_) {
+    return null;
+  }
+}
+
 Future<void> showExportedFileSheet(
-    BuildContext context, String filePath, String fileName) async {
+    BuildContext context, String filePath, String fileName,
+    {String? imagePath}) async {
   if (!context.mounted) return;
   await showModalBottomSheet(
     context: context,
@@ -1009,6 +1123,46 @@ Future<void> showExportedFileSheet(
             icon: const Icon(Icons.share_rounded),
             label: const Text('إرسال / مشاركة الشيت'),
           ),
+          if (imagePath != null) ...[
+            const SizedBox(height: 14),
+            const Divider(height: 1, color: Colors.white24),
+            const SizedBox(height: 14),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF22C55E),
+                foregroundColor: Colors.black,
+                padding: const EdgeInsets.symmetric(vertical: 14),
+              ),
+              onPressed: () async {
+                Navigator.pop(ctx);
+                try {
+                  await OpenFilex.open(imagePath, type: 'image/png');
+                } catch (_) {
+                  await Share.shareXFiles(
+                      [XFile(imagePath, mimeType: 'image/png')]);
+                }
+              },
+              icon: const Icon(Icons.image_rounded),
+              label: const Text(
+                'فتح الصورة',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+              ),
+            ),
+            const SizedBox(height: 10),
+            FilledButton.tonalIcon(
+              style: FilledButton.styleFrom(
+                padding: const EdgeInsets.symmetric(vertical: 14),
+              ),
+              onPressed: () async {
+                Navigator.pop(ctx);
+                await Share.shareXFiles(
+                    [XFile(imagePath, mimeType: 'image/png')],
+                    text: fileName.replaceAll(RegExp(r'\.xlsx$'), ''));
+              },
+              icon: const Icon(Icons.share_rounded),
+              label: const Text('إرسال / مشاركة الصورة'),
+            ),
+          ],
         ],
       ),
     ),
@@ -6184,7 +6338,25 @@ class _WeeklyTabState extends State<WeeklyTab> {
     await file.writeAsBytes(outBytes);
     widget.onNotify(
         'تم حفظ شيت الشركة بنفس القالب الأصلي (${sheetJokers.join('، ')})');
-    if (mounted) await showExportedFileSheet(context, file.path, fileName);
+    final imgNames = sheetJokers.take(4).toList();
+    final imgPath = await saveSheetImage(
+      dir: dir,
+      xlsxFileName: fileName,
+      headers: ['#', 'اليوم و التاريخ', 'المحافظه', ...imgNames],
+      rows: List.generate(6, (d) {
+        final dt = weekStart.add(Duration(days: d));
+        return [
+          '${d + 1}',
+          formatArabicDate(dt),
+          'الإسكندرية',
+          for (final n in imgNames) data['$d']?[n] ?? '',
+        ];
+      }),
+    );
+    if (mounted) {
+      await showExportedFileSheet(context, file.path, fileName,
+          imagePath: imgPath);
+    }
   }
 
   Future<void> _exportSupervisorsSheet() async {
@@ -6204,7 +6376,25 @@ class _WeeklyTabState extends State<WeeklyTab> {
     final file = File('${dir.path}/$fileName');
     await file.writeAsBytes(outBytes);
     widget.onNotify('تم حفظ شيت المشرفين بنفس القالب الأصلي');
-    if (mounted) await showExportedFileSheet(context, file.path, fileName);
+    final imgPath = await saveSheetImage(
+      dir: dir,
+      xlsxFileName: fileName,
+      headers: ['#', 'اليوم و التاريخ', 'اسم المشرف', 'الوحده', 'المحافظه'],
+      rows: List.generate(list.length, (d) {
+        final dt = weekStart.add(Duration(days: d));
+        return [
+          '${d + 1}',
+          formatArabicDate(dt),
+          shortName(list[d].supervisorName),
+          list[d].unit,
+          list[d].gov,
+        ];
+      }),
+    );
+    if (mounted) {
+      await showExportedFileSheet(context, file.path, fileName,
+          imagePath: imgPath);
+    }
   }
 
   void _editSupervisorDay(int dayIndex, List<SupervisorMove> list) {
