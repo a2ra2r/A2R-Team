@@ -224,21 +224,26 @@ List<String> _teamExtraUnits = const <String>[];
 /// الوحدات المعروفة دلوقتي.
 List<String> get baseUnitNames => _unitKeys;
 
-/// وحدة «مش وحدة» عند الموظف: تغطيات، تناوب، أو المحافظة نفسها.
-bool isPseudoUnitOf(Employee e) {
-  final n = normalizeAr(e.unit);
+/// v8: نص «مش وحدة»: فيه كلمة الوظيفة «جوكر» (الجوكر وظيفة مش وحدة) أو تغطيات أو تناوب أو المحافظة.
+/// من البيانات بس — مفيش أسماء وحدات في الكود.
+bool isNotUnitText(String unit, [String gov = '']) {
+  final n = normalizeAr(unit);
   return n.isEmpty ||
+      n.contains('جوكر') ||
       n.contains('تغطي') ||
       n.contains('تناوب') ||
-      (e.gov.trim().isNotEmpty && n == normalizeAr(e.gov));
+      (gov.trim().isNotEmpty && n == normalizeAr(gov));
 }
+
+/// وحدة «مش وحدة» عند الموظف: جوكر، تغطيات، تناوب، أو المحافظة نفسها.
+bool isPseudoUnitOf(Employee e) => isNotUnitText(e.unit, e.gov);
 
 List<String> unitKeysFor(TeamRules r, Iterable<Employee> emps) {
   final out = <String>[];
   bool has(String n) => out.any((x) => normalizeAr(x) == n);
   for (final u in r.allRuleUnits) {
     final n = normalizeAr(u);
-    if (n.isNotEmpty && !has(n)) out.add(u.trim());
+    if (n.isNotEmpty && !has(n) && !n.contains('جوكر')) out.add(u.trim());
   }
   for (final e in emps) {
     if (e.role == 'مشرف' || isPseudoUnitOf(e)) continue;
@@ -527,6 +532,8 @@ List<int> patchXlsxTemplateBytes(
   int? minCols,
   int? minRows,
   bool tidy = true,
+  /// v8: أعمدة زيادة عن القالب ⇒ ناخد عرض آخر عمود ونشيل spans القديمة
+  bool extendWidths = false,
 }) {
   final archive = ZipDecoder().decodeBytes(templateBytes);
   final outArchive = Archive();
@@ -659,6 +666,32 @@ List<int> patchXlsxTemplateBytes(
           setCell(rIdx, cIdx, val);
         });
       });
+
+      if (extendWidths) {
+        for (final el in sheetData.children.whereType<XmlElement>()) {
+          if (el.name.local == 'row') el.removeAttribute('spans');
+        }
+        final colsEls = doc.findAllElements('cols');
+        if (colsEls.isNotEmpty) {
+          final colsEl = colsEls.first;
+          final list = colsEl.children.whereType<XmlElement>().where((e) => e.name.local == 'col').toList();
+          if (list.isNotEmpty) {
+            final last = list.last;
+            final lastMax = int.tryParse(last.getAttribute('max') ?? '') ?? 0;
+            if (lastMax > 0 && lastMax < maxCol) {
+              final attrs = last.attributes
+                  .where((a) => a.name.local != 'min' && a.name.local != 'max')
+                  .map((a) => XmlAttribute(a.name.copy(), a.value))
+                  .toList();
+              colsEl.children.add(XmlElement(XmlName('col'), [
+                XmlAttribute(XmlName('min'), '${lastMax + 1}'),
+                XmlAttribute(XmlName('max'), '$maxCol'),
+                ...attrs,
+              ]));
+            }
+          }
+        }
+      }
 
       final newBytes = utf8.encode(doc.toXmlString());
       outArchive.addFile(ArchiveFile(file.name, newBytes.length, newBytes));
@@ -1124,16 +1157,51 @@ const String kRuleNotTogether = 'notTogether';
 const String kRuleLink = 'link';
 const String kRuleGroup = 'group';
 const String kRuleApart = 'apart';
+/// v8: جوكر ليه وحدات معينة يروحها كل أسبوع (يوم لكل وحدة اختياري)
+const String kRuleWeekly = 'weekly';
 
 const Map<String, String> kCustomRuleTypeLabels = {
   kRuleLink: 'ربط: فلان مربوط بفلان (لو مش في وحدته ياخد مكانه)',
   kRuleGroup: 'مجموعة: كذا حد تيم واحد',
-  kRuleCover: 'تغطية: فلان يغطي وحدة لو فيها إجازة',
+  kRuleCover: 'تغطية: فلان يغطي وحدة لو ناقصها حد (إجازة أو تكليف)',
   kRuleForbid: 'منع: فلان ميتحطش في وحدة',
   kRuleFixedDay: 'يوم ثابت: فلان يوم كذا في وحدة كذا',
+  kRuleWeekly: 'جوكر ليه وحدات معينة يروحها كل أسبوع',
   kRuleNotTogether: 'مايبقوش إجازة مع بعض (تنبيه بس)',
   kRuleApart: 'مايتحطوش في نفس الوحدة (تنبيه بس)',
 };
+
+/// v8: أنواع اتدمجت في نوع واحد بأكتر من طريقة (الطريقة = نفس النوع القديم بالظبط،
+/// فالقواعد المحفوظة والنسخ الاحتياطية بتشتغل زي ما هي من غير أي تحويل).
+const List<String> kFamilyUnits = [kRuleWeekly, kRuleCover, kRuleFixedDay];
+const List<String> kFamilyPair = [kRuleNotTogether, kRuleApart];
+const Map<String, String> kFamilyLabels = {
+  kRuleWeekly: 'جوكر ووحداته: يروحها كل أسبوع / يغطيها وقت النقص بس / يوم ثابت',
+  kRuleNotTogether: 'تنبيه بين اتنين: مايبقوش إجازة مع بعض / مايتحطوش في نفس الوحدة',
+};
+const Map<String, String> kModeLabels = {
+  kRuleWeekly: 'كل أسبوع',
+  kRuleCover: 'وقت النقص بس',
+  kRuleFixedDay: 'يوم ثابت',
+  kRuleNotTogether: 'مايبقوش إجازة مع بعض',
+  kRuleApart: 'مايتحطوش في نفس الوحدة',
+};
+List<String> familyOf(String type) => kFamilyUnits.contains(type)
+    ? kFamilyUnits
+    : kFamilyPair.contains(type)
+        ? kFamilyPair
+        : [type];
+
+/// اختيارات «نوع القاعدة»: نوع واحد لكل عيلة.
+Map<String, String> customKindsFor(String target) {
+  final out = <String, String>{};
+  for (final e in kCustomRuleTypeLabels.entries) {
+    if (customRuleTarget(e.key) != target) continue;
+    final head = familyOf(e.key).first;
+    out.putIfAbsent(head, () => kFamilyLabels[head] ?? kCustomRuleTypeLabels[head]!);
+  }
+  return out;
+}
 
 /// أيام الشغل (السبت ← الخميس) بأرقام DateTime.weekday.
 const List<int> kWorkWeekdays = [
@@ -1159,6 +1227,9 @@ class CustomRule {
   bool optCover; // يغطوا بعض: لو واحد إجازة جوكر من المجموعة ياخد مكانه
   bool optMove; // يتحركوا مع بعض: لو واحد راح يغطي وحدة الباقيين يروحوا معاه
   bool optNoLeave; // مايبقوش إجازة مع بعض (تنبيه)
+  // v8: القاعدة الأسبوعية — الوحدات + يوم كل وحدة (DateTime.weekday، 0 = أي يوم)
+  List<String> units;
+  List<int> days;
 
   CustomRule({
     required this.id,
@@ -1173,7 +1244,14 @@ class CustomRule {
     this.optCover = true,
     this.optMove = false,
     this.optNoLeave = true,
-  }) : members = members ?? <String>[];
+    List<String>? units,
+    List<int>? days,
+  })  : members = members ?? <String>[],
+        units = units ?? <String>[],
+        days = days ?? <int>[];
+
+  /// يوم الوحدة رقم i (0 = أي يوم).
+  int dayOf(int i) => i < days.length ? days[i] : 0;
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -1189,6 +1267,10 @@ class CustomRule {
           'optCover': optCover,
           'optMove': optMove,
           'optNoLeave': optNoLeave,
+        },
+        if (type == kRuleWeekly) ...{
+          'units': units,
+          'days': [for (var i = 0; i < units.length; i++) dayOf(i)],
         },
       };
 
@@ -1212,6 +1294,15 @@ class CustomRule {
         optCover: j['optCover'] != false,
         optMove: j['optMove'] == true,
         optNoLeave: j['optNoLeave'] != false,
+        units: j['units'] is List
+            ? (j['units'] as List).map((e) => '$e'.trim()).where((e) => e.isNotEmpty).toList()
+            : <String>[],
+        days: j['days'] is List
+            ? (j['days'] as List).map((e) {
+                final v = e is int ? e : int.tryParse('$e') ?? 0;
+                return v >= 1 && v <= 7 ? v : 0;
+              }).toList()
+            : <int>[],
       );
 
   CustomRule copy() => CustomRule.fromJson(toJson());
@@ -1230,6 +1321,7 @@ class CustomRule {
       return uniq.length >= 2 && (optCover || optMove || optNoLeave);
     }
     if (person.trim().isEmpty) return false;
+    if (type == kRuleWeekly) return units.isNotEmpty;
     if (type == kRuleNotTogether || type == kRuleLink || type == kRuleApart) {
       return person2.trim().isNotEmpty && !sameShort(person, person2);
     }
@@ -1253,16 +1345,72 @@ class CustomRule {
         return '$nm: ${members.map(shortName).join('، ')}'
             '${opts.isEmpty ? '' : ' — ${opts.join(' / ')}'}';
       case kRuleCover:
-        return '$p يغطي $unit لو فيها إجازة';
+        return '$p يغطي $unit لو ناقصها حد (إجازة أو تكليف)';
       case kRuleForbid:
         return '$p ميتحطش في $unit';
       case kRuleFixedDay:
         return '$p يوم ${arabicWeekdays[weekday - 1]} في $unit';
+      case kRuleWeekly:
+        final parts = [
+          for (var i = 0; i < units.length; i++)
+            dayOf(i) == 0 ? units[i] : '${units[i]} (${arabicWeekdays[dayOf(i) - 1]})'
+        ];
+        return '$p كل أسبوع بيروح: ${parts.join('، ')} — والتغطية الأول';
       case kRuleNotTogether:
         return '$p و${shortName(person2)} مايبقوش إجازة في نفس اليوم';
     }
     return p;
   }
+}
+
+/// v8: كام حد ناقص من الوحدة في اليوم ده.
+/// = الإجازات (اللي متسجلش مين بيغطيها لو uncoveredOnly)
+///   + (لو tasks) أساسي من الوحدة متكلف في وحدة تانية
+///   − (لو tasks) حد مش جوكر جاي متكلف فيها من وحدة تانية.
+/// من غير تكليف = عدد الإجازات زي v7 بالظبط.
+int unitPulledCount(String uk, List<DailyRecord> dayRecs, List<Employee> employees,
+    {bool tasks = false, bool uncoveredOnly = false}) {
+  var n = 0;
+  for (final r in dayRecs) {
+    if (uncoveredOnly && r.coveredBy.trim().isNotEmpty) continue;
+    if (isLeaveType(r.type)) {
+      if (matchUnitKeyGlobal(r.unit) == uk) n++;
+      continue;
+    }
+    if (!tasks || r.type != 'تكليف') continue;
+    Employee? emp;
+    for (final e in employees) {
+      if (e.id == r.employeeId) {
+        emp = e;
+        break;
+      }
+    }
+    emp ??= employees.where((e) => sameShort(e.name, r.employeeName)).firstOrNull;
+    if (emp == null || emp.role == 'مشرف' || isJokerRole(emp.role)) continue;
+    final home = matchUnitKeyGlobal(emp.unit);
+    final target = matchUnitKeyGlobal(r.unit);
+    if (home == uk && target != uk) n++;
+    if (target == uk && home != uk) n--;
+  }
+  return n < 0 ? 0 : n;
+}
+
+/// v8: الجواكر اللي قاعدة من قواعدهم بتسمّي الوحدة (بالأولوية: أسبوعي ← تغطية ← يوم ثابت).
+List<String> ruleJokersForUnit(TeamRules r, String unit, List<String> jokerNames) {
+  final uk = matchUnitKeyGlobal(unit) ?? unit;
+  bool names(String u) => u.trim().isNotEmpty && (matchUnitKeyGlobal(u) ?? u) == uk;
+  final out = <String>[];
+  for (final t in [kRuleWeekly, kRuleCover, kRuleFixedDay]) {
+    for (final c in r.custom) {
+      if (!c.enabled || !c.isComplete || c.type != t) continue;
+      final hit = t == kRuleWeekly ? c.units.any(names) : names(c.unit);
+      if (!hit) continue;
+      for (final n in jokerNames) {
+        if (sameShort(n, c.person) && !out.contains(n)) out.add(n);
+      }
+    }
+  }
+  return out;
 }
 
 /// بيطبّق القواعد الإضافية على توزيع يوم واحد — بعد القواعد الأساسية.
@@ -1276,6 +1424,8 @@ void applyCustomRulesToDay({
   required List<DailyRecord> dayRecs,
   List<Employee> linkEmployees = const [],
   TeamRules? teamRules,
+  /// v8: التكليف بيتحسب (أساسي متكلف برّه وحدته = وحدته ناقصة)
+  bool tasks = false,
 }) {
   final TR = (teamRules ?? currentRules).effective();
   final active = rules.where((r) => r.enabled && r.isComplete).toList();
@@ -1304,15 +1454,58 @@ void applyCustomRulesToDay({
     dayMap[k] = r.unit;
   }
 
+  bool coveredByOther(String uk, String except) => dayMap.entries.any((e) =>
+      e.key != except &&
+      e.value.contains('تغطية') &&
+      matchUnitKeyGlobal(e.value) == uk);
+
+  // 1ب) v8: جوكر ليه وحدات معينة كل أسبوع — التغطية الأول، بعدين يوم الوحدة، وإلا بيتوزع على الأسبوع
+  for (final r in active.where((r) => r.type == kRuleWeekly)) {
+    final k = keyFor(r.person);
+    if (k == null || recordDriven(k)) continue;
+    if (dayMap[k] != bases[k]) continue; // القواعد الأساسية أو يوم ثابت حركوه
+    String? pick;
+    for (final u in r.units) {
+      final uk = unitKey(u);
+      if (TR.unitClosedOn(uk, dt)) continue;
+      if (unitPulledCount(uk, dayRecs, linkEmployees, tasks: tasks, uncoveredOnly: true) > 0 &&
+          !coveredByOther(uk, k)) {
+        pick = '$u (تغطية)';
+        break;
+      }
+    }
+    if (pick == null) {
+      for (var i = 0; i < r.units.length; i++) {
+        if (r.dayOf(i) == dt.weekday && !TR.unitClosedOn(unitKey(r.units[i]), dt)) {
+          pick = r.units[i];
+          break;
+        }
+      }
+    }
+    if (pick == null) {
+      final anyDay = [
+        for (var i = 0; i < r.units.length; i++)
+          if (r.dayOf(i) == 0) r.units[i]
+      ];
+      final fixed = {for (var i = 0; i < r.units.length; i++) r.dayOf(i)}..remove(0);
+      final freeDays = kWorkWeekdays.where((w) => !fixed.contains(w)).toList();
+      final idx = freeDays.indexOf(dt.weekday);
+      if (anyDay.isNotEmpty && idx >= 0) {
+        final u = anyDay[idx % anyDay.length];
+        if (!TR.unitClosedOn(unitKey(u), dt)) pick = u;
+      }
+    }
+    if (pick != null) dayMap[k] = pick;
+  }
+
   // 2) تغطية: الوحدة فيها إجازة ومحدش بيغطيها
   for (final r in active.where((r) => r.type == kRuleCover)) {
     final uk = unitKey(r.unit);
     if (TR.unitClosedOn(uk, dt)) continue;
-    final leaves = dayRecs
-        .where((x) => isLeaveType(x.type) && matchUnitKeyGlobal(x.unit) == uk)
-        .toList();
-    if (leaves.isEmpty) continue;
-    if (leaves.every((x) => x.coveredBy.trim().isNotEmpty)) continue;
+    // v7: فيها إجازة محدش بيغطيها؛ v8: + أساسي متكلف برّه (لو شغال)
+    if (unitPulledCount(uk, dayRecs, linkEmployees, tasks: tasks, uncoveredOnly: true) == 0) {
+      continue;
+    }
     final k = keyFor(r.person);
     if (k == null || recordDriven(k)) continue;
     final cur = dayMap[k] ?? '';
@@ -1375,8 +1568,21 @@ void applyCustomRulesToDay({
           sameShort(x.employeeName, m) &&
           isLeaveType(x.type) &&
           x.coveredBy.trim().isEmpty);
-      if (lv.isEmpty) continue;
-      final uk = matchUnitKeyGlobal(lv.first.unit);
+      String? uk;
+      if (lv.isNotEmpty) {
+        uk = matchUnitKeyGlobal(lv.first.unit);
+      } else if (tasks) {
+        // v8: عضو متكلف في وحدة تانية = وحدته محتاجة حد
+        final tk = dayRecs.where((x) =>
+            sameShort(x.employeeName, m) && x.type == 'تكليف' && x.coveredBy.trim().isEmpty);
+        final emp = linkEmployees.where((e) => sameShort(e.name, m));
+        if (tk.isEmpty || emp.isEmpty) continue;
+        final home = matchUnitKeyGlobal(emp.first.unit);
+        if (home == null || matchUnitKeyGlobal(tk.first.unit) == home) continue;
+        uk = home;
+      } else {
+        continue;
+      }
       if (uk == null || closedToday(uk)) continue;
       if (unitCoveredByJoker(uk, '')) continue;
       for (final o in r.members) {
@@ -1574,7 +1780,7 @@ const Map<String, String> kBuiltinTarget = {
 };
 
 const Map<String, String> kBuiltinLabels = {
-  kBCompany: 'ترتيب جواكر شيت الشركة (٤)',
+  kBCompany: 'ترتيب جواكر شيت الشركة',
   kBAjami: 'جوكر مثبت في وحدة + بدلاؤه وقت إجازته',
   kBAbis: 'جوكر وحدة بيغطي وحدات معينة وقت الإجازة بس',
   kBMoharam: 'جوكر مربوط بأساسي + يومين بالتناوب في وحدة تانية',
@@ -1922,6 +2128,7 @@ class TeamRules {
         closureUnit,
         closureMoveTo,
         for (final c in custom) c.unit,
+        for (final c in custom) ...c.units,
       ].where((u) => u.trim().isNotEmpty).toList();
 
   Map<String, dynamic> toJson() => {
@@ -2355,6 +2562,70 @@ const Map<String, int> kMpDefaultTypeCols = {
 };
 
 const String kDefaultMpPrefix = 'وحدة مرور';
+
+// v8: الافتراضيات = قوالب الشركة بالظبط
+const List<int> kDefaultSheetDays = [0, 1, 2, 3, 4, 5];
+const String kDefaultCovWord = '(تغطية)';
+const String kDefaultLeaveWord = 'إجازة';
+const Map<String, int> kDefaultJokCols = {'num': 1, 'date': 2, 'gov': 3, 'first': 4};
+const Map<String, int> kDefaultSupCols = {'num': 1, 'date': 2, 'name': 3, 'unit': 4, 'gov': 5};
+const Map<String, int> kDefaultMpCols = {'num': 1, 'name': 2, 'unit': 3, 'gov': 4, 'reasons': 12};
+const Map<String, String> kColLabels = {
+  'num': 'الرقم #',
+  'date': 'اليوم والتاريخ',
+  'gov': 'المحافظة',
+  'first': 'أول جوكر (والباقيين جنبه)',
+  'name': 'الاسم',
+  'unit': 'الوحدة',
+  'reasons': 'سبب الجزاء الإداري',
+};
+const Map<String, String> kDateFmts = {
+  'default': '27 نوفمبر, 2026',
+  'nocomma': '27 نوفمبر 2026',
+  'dayname': 'الجمعة 27 نوفمبر, 2026',
+  'slash': '27/11/2026',
+  'iso': '2026-11-27',
+};
+
+/// خريطة أعمدة من JSON — أي حاجة غلط = الافتراضي.
+Map<String, int>? colsFrom(dynamic raw, Map<String, int> def) {
+  if (raw is! Map) return null;
+  final out = Map<String, int>.from(def);
+  raw.forEach((k, v) {
+    final c = v is int ? v : int.tryParse('$v');
+    if (def.containsKey('$k') && c != null && c >= 1 && c <= 40) out['$k'] = c;
+  });
+  if (out.values.toSet().length != out.length) return null; // عمودين في نفس المكان
+  return out;
+}
+
+/// التاريخ في الشيتات حسب الإعداد (الافتراضي = نفس شكل القالب).
+String sheetDate(DateTime d, [AppSettings? st]) {
+  switch ((st ?? appSettings).dateFmt) {
+    case 'nocomma':
+      return '${d.day} ${arabicMonths[d.month - 1]} ${d.year}';
+    case 'dayname':
+      return '${weekdayName(d)} ${formatArabicDate(d)}';
+    case 'slash':
+      return '${d.day}/${d.month}/${d.year}';
+    case 'iso':
+      return formatDateIso(d);
+  }
+  return formatArabicDate(d);
+}
+
+/// كتابة خانة الجوكر في الشيت: «إجازة» و«الوحدة (تغطية)» حسب الإعداد.
+String sheetCellText(String v, [AppSettings? st]) {
+  final s = st ?? appSettings;
+  if (v == 'إجازة') return s.leaveWord;
+  if (s.covWord == kDefaultCovWord) return v;
+  const suf = ' (تغطية)';
+  if (v.endsWith(suf)) {
+    final base = v.substring(0, v.length - suf.length);
+    return s.covWord.isEmpty ? base : '$base ${s.covWord}';
+  }
+  return v;
+}
 const String kDefaultMpFile = 'ManPower_{y}_{m}';
 
 class AppSettings {
@@ -2387,6 +2658,17 @@ class AppSettings {
   String mpSep;
   // النسخ الاحتياطي
   int keepAuto;
+  // v8: شيتات الأسبوع (كله قابل للتعديل — الافتراضي = قالب الشركة بالظبط)
+  int companyJokerCount;
+  List<int> sheetDays; // أيام الأسبوع من السبت (0 = السبت … 6 = الجمعة)
+  String dateFmt;
+  Map<String, int> jokCols;
+  Map<String, int> supCols;
+  Map<String, int> mpCols;
+  String covWord;
+  String leaveWord;
+  bool manualDeduct;
+  bool smartTasks;
 
   AppSettings({
     this.weekOpens = 'next',
@@ -2412,7 +2694,21 @@ class AppSettings {
     List<String>? mpExcludeIds,
     this.mpSep = ' / ',
     this.keepAuto = 14,
-  })  : unitOrder = unitOrder ?? <String>[],
+    this.companyJokerCount = 4,
+    List<int>? sheetDays,
+    this.dateFmt = 'default',
+    Map<String, int>? jokCols,
+    Map<String, int>? supCols,
+    Map<String, int>? mpCols,
+    this.covWord = kDefaultCovWord,
+    this.leaveWord = kDefaultLeaveWord,
+    this.manualDeduct = true,
+    this.smartTasks = true,
+  })  : sheetDays = sheetDays ?? List<int>.from(kDefaultSheetDays),
+        jokCols = jokCols ?? Map<String, int>.from(kDefaultJokCols),
+        supCols = supCols ?? Map<String, int>.from(kDefaultSupCols),
+        mpCols = mpCols ?? Map<String, int>.from(kDefaultMpCols),
+        unitOrder = unitOrder ?? <String>[],
         mpTypeCols = mpTypeCols ?? Map<String, int>.from(kMpDefaultTypeCols),
         mpExcludeRoles = mpExcludeRoles ?? <String>[],
         mpExcludeIds = mpExcludeIds ?? <String>[];
@@ -2446,7 +2742,26 @@ class AppSettings {
         'mpExcludeIds': mpExcludeIds,
         'mpSep': mpSep,
         'keepAuto': keepAuto,
+        'companyJokerCount': companyJokerCount,
+        'sheetDays': sheetDays,
+        'dateFmt': dateFmt,
+        'jokCols': jokCols,
+        'supCols': supCols,
+        'mpCols': mpCols,
+        'covWord': covWord,
+        'leaveWord': leaveWord,
+        'manualDeduct': manualDeduct,
+        'smartTasks': smartTasks,
       };
+
+  /// أيام الشيت بالترتيب (من غير تكرار).
+  List<int> get daysInSheet {
+    final l = sheetDays.where((d) => d >= 0 && d <= 6).toSet().toList()..sort();
+    return l.isEmpty ? List<int>.from(kDefaultSheetDays) : l;
+  }
+
+  bool get sheetDaysDefault =>
+      daysInSheet.length == 6 && List.generate(6, (i) => i).every(daysInSheet.contains);
 
   factory AppSettings.fromJson(dynamic raw) {
     final d = AppSettings();
@@ -2505,6 +2820,23 @@ class AppSettings {
           ? raw['mpSep'] as String
           : ' / ',
       keepAuto: n('keepAuto', 14, 3, 90),
+      companyJokerCount: n('companyJokerCount', 4, 1, 12),
+      sheetDays: raw['sheetDays'] is List
+          ? (raw['sheetDays'] as List)
+              .map((e) => e is int ? e : int.tryParse('$e') ?? -1)
+              .where((e) => e >= 0 && e <= 6)
+              .toList()
+          : null,
+      dateFmt: s('dateFmt', 'default', kDateFmts.keys),
+      jokCols: colsFrom(raw['jokCols'], kDefaultJokCols),
+      supCols: colsFrom(raw['supCols'], kDefaultSupCols),
+      mpCols: colsFrom(raw['mpCols'], kDefaultMpCols),
+      covWord: raw['covWord'] is String ? (raw['covWord'] as String).trim() : kDefaultCovWord,
+      leaveWord: raw['leaveWord'] is String && (raw['leaveWord'] as String).trim().isNotEmpty
+          ? (raw['leaveWord'] as String).trim()
+          : kDefaultLeaveWord,
+      manualDeduct: b('manualDeduct', true),
+      smartTasks: b('smartTasks', true),
     );
   }
 }
@@ -2573,6 +2905,8 @@ List<String> allUnitOptions(TeamRules r, Iterable<Employee> emps) {
   r.units.forEach(add);
   r.allRuleUnits.forEach(add);
   unitKeysFor(r, emps).forEach(add);
+  // v8: «جوكر …» وظيفة مش وحدة — متطلعش في قوايم الوحدات
+  out.removeWhere((u) => normalizeAr(u).contains('جوكر'));
   return out;
 }
 
@@ -2847,6 +3181,7 @@ class ManPowerData {
 /// الإجازات اليدوية لموظف في سنة (بتتخصم من رصيده).
 int manualLeaveInYear(String empId, String type, int year, [TeamRules? rules]) {
   final r = rules ?? currentRules;
+  if (!r.settings.manualDeduct) return 0; // v8: ممكن تقفلها من الإعدادات
   var n = 0;
   r.mp.extras.forEach((p, m) {
     final e = m[empId];
@@ -3072,9 +3407,9 @@ List<String> companySheetJokers(List<String> jokerNames, TeamRules rules,
         break;
       }
     }
-    if (picked.length == 4) break;
+    if (picked.length == appSettings.companyJokerCount) break;
   }
-  if (picked.isEmpty) return jokerNames.take(4).toList();
+  if (picked.isEmpty) return jokerNames.take(appSettings.companyJokerCount).toList();
   return picked;
 }
 
@@ -3126,8 +3461,11 @@ Map<String, String> buildSmartDayJokerMap({
   var dayIdx = dt.difference(sat).inDays;
   if (dayIdx < 0 || dayIdx > 5) dayIdx = 0; // الجمعة خارج الجدول
 
-  bool unitHasLeave(String unitKey) => dayRecs.any(
-      (r) => isLeaveType(r.type) && matchUnitKeyGlobal(r.unit) == unitKey);
+  // v8: «الوحدة ناقصها حد» = إجازة، أو (لو التحديث الذكي بالتكليف شغال) أساسي متكلف برّه وحدته.
+  // من غير تكليف = نفس v7 بالظبط (أي إجازة في الوحدة).
+  final smartTasks = R.settings.smartTasks;
+  bool unitHasLeave(String unitKey) =>
+      unitPulledCount(unitKey, dayRecs, employees, tasks: smartTasks) > 0;
 
   // وحدات قاعدة التناوب (A = مكان الأول، B = مكان شريكه) ووحدة تغطية الأساسي المربوط
   final rotA = R.rotUnitA, rotB = R.rotUnitB;
@@ -3153,7 +3491,13 @@ Map<String, String> buildSmartDayJokerMap({
 
   // إجازة الجوكر المثبت ← سلسلة البدلاء بالترتيب ثم أي جوكر فاضي
   final ajamiJokerLeave = dayRecs.any((r) =>
-      sameShort(r.employeeName, R.ajamiJoker) && isLeaveType(r.type));
+      sameShort(r.employeeName, R.ajamiJoker) &&
+      (isLeaveType(r.type) ||
+          // v8: الجوكر المثبت متكلف في وحدة تانية = البدلاء يروحوا مكانه
+          (smartTasks &&
+              r.type == 'تكليف' &&
+              R.ajamiJokerUnit.isNotEmpty &&
+              matchUnitKeyGlobal(r.unit) != matchUnitKeyGlobal(R.ajamiJokerUnit))));
   String? ajamiCoverNorm;
   if (ajamiJokerLeave) {
     for (final cand in R.ajamiChain) {
@@ -3164,6 +3508,17 @@ Map<String, String> buildSmartDayJokerMap({
       if (present && !isBusy(cand) && !takenByBorg) {
         ajamiCoverNorm = normalizeAr(shortName(cand));
         break;
+      }
+    }
+    // v8: قبل «أي جوكر فاضي»: جوكر قاعدته بتسمّي الوحدة دي (أسبوعي/تغطية/يوم ثابت) ياخدها الأول
+    if (ajamiCoverNorm == null && smartTasks) {
+      for (final n in ruleJokersForUnit(R, R.ajamiJokerUnit, jokerNames)) {
+        if (sameShort(n, R.ajamiJoker)) continue;
+        if (borgHasLeave && (isRotationLeadName(n) || isPartnerName(n))) continue;
+        if (!isBusy(n)) {
+          ajamiCoverNorm = normalizeAr(shortName(n));
+          break;
+        }
       }
     }
     if (ajamiCoverNorm == null) {
@@ -3341,7 +3696,8 @@ Map<String, String> buildSmartDayJokerMap({
       dt: dt,
       dayRecs: dayRecs,
       linkEmployees: employees,
-      teamRules: R);
+      teamRules: R,
+      tasks: smartTasks);
   return dayMap;
 }
 
@@ -3455,11 +3811,14 @@ SupervisorPlan buildSmartSupervisorWeek({
   bool isAbsentOn(String name, DateTime dt) {
     final iso = formatDateIso(dt);
     final n = normalizeAr(name);
+    final homeKey = matchUnitKeyGlobal(home) ?? home;
     return records.any((r) =>
         r.date == iso &&
         normalizeAr(r.employeeName).contains(n) &&
-        r.type != 'تكليف' &&
-        r.coveredBy.isEmpty);
+        r.coveredBy.isEmpty &&
+        (r.type != 'تكليف' ||
+            // v8: متكلف في وحدة تانية = مش موجود في وحدته
+            (R.settings.smartTasks && (matchUnitKeyGlobal(r.unit) ?? r.unit) != homeKey)));
   }
 
   final weekDates = List.generate(6, (d) => weekStart.add(Duration(days: d)));
@@ -3528,6 +3887,22 @@ SupervisorPlan buildSmartSupervisorWeek({
     }
   }
 
+  // v8: المشرف نفسه إجازة ← «إجازة»، متكلف ← وحدة التكليف
+  if (R.settings.smartTasks) {
+    for (var d = 0; d < 6; d++) {
+      final iso = formatDateIso(weekDates[d]);
+      final own = records.where((r) =>
+          r.date == iso && (sameShort(r.employeeName, supervisorName) || samePerson(r.employeeName, supervisorName)));
+      final lv = own.where((r) => isLeaveType(r.type));
+      if (lv.isNotEmpty) {
+        weekUnits[d] = 'إجازة';
+        continue;
+      }
+      final tk = own.where((r) => r.type == 'تكليف' && r.unit.trim().isNotEmpty);
+      if (tk.isNotEmpty) weekUnits[d] = matchUnitKeyGlobal(tk.first.unit) ?? tk.first.unit.trim();
+    }
+  }
+
   final generated = List.generate(
     6,
     (d) => SupervisorMove(
@@ -3543,45 +3918,93 @@ SupervisorPlan buildSmartSupervisorWeek({
 // ==================== COMPANY SHEETS (القوالب) ====================
 // الشيتات اللي بتروح الشركة: نفس القالب الأصلي بالظبط، بنملا الخانات بس.
 
-/// شيت الجواكر للشركة — ٤ جواكر بالظبط زي القالب.
+/// شيت الجواكر للشركة — عدد الجواكر من الإعدادات (الافتراضي ٤ زي القالب).
 List<int> buildCompanyJokersSheetBytes({
   required List<int> templateBytes,
   required DateTime weekStart,
   required Map<String, Map<String, String>> data,
   required List<String> sheetJokers,
   String gov = '',
+  /// v8: جواكر زيادة بعد جواكر الشركة (شيت التشغيل). الشيت بيبدأ زي شيت الشركة بالظبط.
+  List<String> extraJokers = const [],
+  AppSettings? settings,
 }) {
-  final names = sheetJokers.take(4).toList();
+  final st = settings ?? appSettings;
+  final names = sheetJokers.take(st.companyJokerCount).toList();
+  final extras = extraJokers.where((x) => !names.any((n) => sameShort(n, x))).toList();
+  final all = [...names, ...extras];
+  final c = st.jokCols;
+  final cNum = c['num']!, cDate = c['date']!, cGov = c['gov']!, cFirst = c['first']!;
+  // الجواكر ورا بعض من أول عمود، ونعدّي أي عمود متاخد لحاجة تانية
+  final taken = {cNum, cDate, cGov};
+  final jCols = <int>[];
+  for (var col = cFirst; jCols.length < all.length; col++) {
+    if (!taken.contains(col)) jCols.add(col);
+  }
   final Map<int, String> headerUpdates = {};
-  for (int j = 0; j < names.length; j++) {
-    // v7: شكل الاسم في شيت الجواكر للشركة (الافتراضي أول اسمين زي القالب)
-    headerUpdates[j + 4] = appSettings.nameCompany == 'two'
-        ? names[j]
-        : displayPersonName(names[j], appSettings.nameCompany);
+  for (int j = 0; j < all.length; j++) {
+    final mode = j < names.length ? st.nameCompany : st.nameOps;
+    // v7: شكل الاسم (الافتراضي أول اسمين زي القالب)
+    headerUpdates[jCols[j]] = mode == 'two' ? all[j] : displayPersonName(all[j], mode);
   }
 
+  final days = st.daysInSheet;
   final Map<int, Map<int, dynamic>> cellUpdates = {};
-  for (int d = 0; d < 6; d++) {
+  for (int i = 0; i < days.length; i++) {
+    final d = days[i];
     final dt = weekStart.add(Duration(days: d));
-    final row = d + 2; // Excel 1-based: row 1 is header, row 2..7 are days
+    final row = i + 2; // Excel 1-based: row 1 is header, row 2.. are days
     final rowMap = <int, dynamic>{
-      1: d + 1,
-      2: formatArabicDate(dt),
-      3: gov,
+      cNum: i + 1,
+      cDate: sheetDate(dt, st),
+      cGov: gov,
     };
-    for (int j = 0; j < names.length; j++) {
-      final name = names[j];
-      rowMap[j + 4] = data['$d']?[name] ?? '';
+    for (int j = 0; j < all.length; j++) {
+      rowMap[jCols[j]] = sheetCellText(data['$d']?[all[j]] ?? '', st);
     }
     cellUpdates[row] = rowMap;
   }
+  final maxUsed = [cNum, cDate, cGov, ...jCols].reduce((a, b) => a > b ? a : b);
+  // أيام أقل من القالب: نفضّي الصفوف الزيادة
+  for (int row = days.length + 2; row <= 7; row++) {
+    cellUpdates[row] = {for (var col = 1; col <= maxUsed; col++) col: ''};
+  }
+  final isDefault = extras.isEmpty &&
+      names.length <= 4 &&
+      cNum == 1 && cDate == 2 && cGov == 3 && cFirst == 4;
 
   return patchXlsxTemplateBytes(
     templateBytes,
     cellUpdates,
     headerUpdates: headerUpdates,
-    minCols: names.length + 3,
+    minCols: isDefault ? names.length + 3 : maxUsed,
     minRows: 7,
+    extendWidths: !isDefault,
+  );
+}
+
+/// v8: شيت التشغيل — بيبدأ زي شيت الجواكر للشركة بالظبط (نفس الهيدر والأعمدة والترتيب والخانات)،
+/// وبعد جواكر الشركة بيتضاف الجوكر المؤقت وباقي الجواكر الظاهرين في الجدول.
+List<int> buildOperationalSheetBytes({
+  required List<int> templateBytes,
+  required DateTime weekStart,
+  required Map<String, Map<String, String>> data,
+  required List<String> shownJokers,
+  required TeamRules rules,
+  List<String> tempJokers = const [],
+  String gov = '',
+  AppSettings? settings,
+}) {
+  final company = companySheetJokers(shownJokers, rules, tempJokers: tempJokers);
+  final extras = shownJokers.where((n) => !company.any((c) => sameShort(c, n))).toList();
+  return buildCompanyJokersSheetBytes(
+    templateBytes: templateBytes,
+    weekStart: weekStart,
+    data: data,
+    sheetJokers: company,
+    extraJokers: extras,
+    gov: gov,
+    settings: settings,
   );
 }
 
@@ -3590,24 +4013,36 @@ List<int> buildSupervisorSheetBytes({
   required List<int> templateBytes,
   required DateTime weekStart,
   required List<SupervisorMove> list,
+  AppSettings? settings,
 }) {
+  final st = settings ?? appSettings;
+  final c = st.supCols;
+  final days = st.daysInSheet.where((d) => d < list.length || d == 6).toList();
   final Map<int, Map<int, dynamic>> cellUpdates = {};
-  for (int d = 0; d < list.length; d++) {
+  for (int i = 0; i < days.length; i++) {
+    final d = days[i];
     final dt = weekStart.add(Duration(days: d));
-    final row = d + 2;
+    final row = i + 2;
+    final m = d < list.length ? list[d] : null;
     cellUpdates[row] = {
-      1: d + 1,
-      2: formatArabicDate(dt),
-      3: displayPersonName(list[d].supervisorName, appSettings.nameSup),
-      4: list[d].unit,
-      5: list[d].gov,
+      c['num']!: i + 1,
+      c['date']!: sheetDate(dt, st),
+      c['name']!: m == null ? '' : displayPersonName(m.supervisorName, st.nameSup),
+      c['unit']!: m == null ? '' : sheetCellText(m.unit, st),
+      c['gov']!: m?.gov ?? '',
     };
   }
+  final maxUsed = c.values.reduce((a, b) => a > b ? a : b);
+  for (int row = days.length + 2; row <= list.length + 1; row++) {
+    cellUpdates[row] = {for (var col = 1; col <= maxUsed; col++) col: ''};
+  }
+  final isDefault = maxUsed == 5;
   return patchXlsxTemplateBytes(
     templateBytes,
     cellUpdates,
-    minCols: 5,
-    minRows: list.length + 1,
+    minCols: maxUsed,
+    minRows: (days.length > list.length ? days.length : list.length) + 1,
+    extendWidths: !isDefault,
   );
 }
 
@@ -3648,11 +4083,34 @@ List<int> buildManPowerBytes({
       13: '',
     };
   }
+  // v8: أعمدة البيانات (الرقم/الاسم/الوحدة/المحافظة/السبب) قابلة للتحريك
+  final mc = s.mpCols;
+  final moved = !(mc['num'] == 1 && mc['name'] == 2 && mc['unit'] == 3 && mc['gov'] == 4 && mc['reasons'] == 12);
+  var maxCol = 13;
+  if (moved) {
+    final remap = {1: mc['num']!, 2: mc['name']!, 3: mc['unit']!, 4: mc['gov']!, 12: mc['reasons']!};
+    for (final k in cellUpdates.keys.toList()) {
+      final old = cellUpdates[k]!;
+      final out = <int, dynamic>{};
+      old.forEach((c, v) {
+        if (!remap.containsKey(c) && !remap.values.contains(c)) out[c] = v;
+      });
+      for (final c in remap.keys) {
+        if (!remap.values.contains(c)) out[c] = '';
+      }
+      remap.forEach((from, to) => out[to] = old[from]);
+      cellUpdates[k] = out;
+    }
+    for (final v in remap.values) {
+      if (v > maxCol) maxCol = v;
+    }
+  }
   return patchXlsxTemplateBytes(
     templateBytes,
     cellUpdates,
-    minCols: 13,
+    minCols: maxCol,
     minRows: list.length + 1,
+    extendWidths: maxCol > 13,
   );
 }
 
@@ -3907,6 +4365,39 @@ Future<File?> writeSafetyBackup(Map<String, dynamic> payload) async {
   } catch (_) {
     return null;
   }
+}
+
+/// v8: علامات الخانات اللي اتعدلت بإيدك في جدول الأسبوع («يوم|اسم» → "1").
+/// بتتحفظ جوه الأسبوع نفسه (وفي النسخة الاحتياطية)، والشيتات بتقرا الأيام 0..5 بس فمبتتأثرش.
+const String kManualKey = '_manual';
+
+Set<String> manualCellsOf(Map<String, Map<String, String>>? week) =>
+    (week?[kManualKey] ?? const <String, String>{}).keys.toSet();
+
+void markManualCell(Map<String, Map<String, String>> week, int day, String name) {
+  (week[kManualKey] ??= <String, String>{})['$day|$name'] = '1';
+}
+
+/// التوليد الجديد + الخانات اليدوية من الأسبوع المحفوظ زي ما هي (keepManual) — وإلا التوليد كله.
+Map<String, Map<String, String>> mergeWeekKeepingManual(
+    Map<String, Map<String, String>>? saved, Map<String, Map<String, String>> generated,
+    {bool keepManual = true, Iterable<int>? onlyDays}) {
+  final out = <String, Map<String, String>>{};
+  for (var d = 0; d < 6; d++) {
+    final regen = onlyDays == null || onlyDays.contains(d);
+    out['$d'] = Map<String, String>.from(
+        (regen ? generated['$d'] : (saved?['$d'] ?? generated['$d'])) ?? const <String, String>{});
+  }
+  final marks = keepManual ? manualCellsOf(saved) : <String>{};
+  for (final m in marks) {
+    final i = m.indexOf('|');
+    if (i < 0) continue;
+    final d = m.substring(0, i), name = m.substring(i + 1);
+    final v = saved?[d]?[name];
+    if (v != null && out[d] != null) out[d]![name] = v;
+  }
+  if (marks.isNotEmpty) out[kManualKey] = {for (final m in marks) m: '1'};
+  return out;
 }
 
 Map<String, Map<String, Map<String, String>>> parseWeeklyJokers(dynamic raw) {
@@ -4469,7 +4960,9 @@ class _MainHomeScreenState extends State<MainHomeScreen>
             )
           : existing['$d']!;
     }
-    weeklyJokers[wkKey] = full;
+    // v8: الخانات اللي اتعدلت بإيدك متتغيرش لما تسجل حاجة في اليومية
+    weeklyJokers[wkKey] =
+        weeklyJokers[wkKey] == null ? full : mergeWeekKeepingManual(existing, full, onlyDays: [dayIdx]);
   }
 
   /// يطبّق محتوى نسخة احتياطية على التطبيق (نفس منطق الاسترجاع القديم).
@@ -7310,6 +7803,37 @@ class _WeeklyTabState extends State<WeeklyTab> {
     return false;
   }
 
+  /// v8: «تحديث ذكي» — يعيد توزيع الأسبوع من اليومية (إجازات + تكليف) والقواعد،
+  /// ومن غير ما يمسح تعديلاتك اليدوية إلا لو انت اخترت.
+  Future<void> _smartUpdate() async {
+    final saved = widget.weeklyJokers[weekKey];
+    final marks = manualCellsOf(saved);
+    if (marks.isEmpty) {
+      await _confirmRegenerate(() => widget.onUpdateJokers(weekKey, _generateSmartWeek()));
+      return;
+    }
+    final pick = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1E293B),
+        title: const Text('تحديث ذكي', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+        content: Text('فيه ${marks.length} خانة انت معدّلها بإيدك في الأسبوع ده.\n'
+            'التحديث بيعيد التوزيع من الإجازات والتكليف والقواعد.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, 'all'), child: const Text('حدّث كله من جديد')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, 'keep'),
+              child: Text('حدّث وسيب تعديلاتي (${marks.length})')),
+        ],
+      ),
+    );
+    if (pick == null) return;
+    await widget.onUpdateJokers(
+        weekKey, mergeWeekKeepingManual(saved, _generateSmartWeek(), keepManual: pick == 'keep'));
+  }
+
   /// تأكيد قبل إعادة توليد الأسبوع لو فيه تعديلات يدوية هتتستبدل.
   Future<void> _confirmRegenerate(Future<void> Function() action) async {
     if (!_weekHasManualEdits()) {
@@ -7502,69 +8026,16 @@ class _WeeklyTabState extends State<WeeklyTab> {
 
   Future<void> _exportOperationalSheet() async {
     final data = _getOrBuildWeek();
-    final ex = xls.Excel.createExcel();
-    final s = ex['Sheet1'];
-    s.isRTL = true;
-
-    final headerStyle = xls.CellStyle(
-      bold: true,
-      fontSize: 16,
-      fontFamily: 'Arial',
-      horizontalAlign: xls.HorizontalAlign.Center,
-      verticalAlign: xls.VerticalAlign.Center,
-      backgroundColorHex: xls.ExcelColor.fromHexString('#1E3A8A'),
-      fontColorHex: xls.ExcelColor.fromHexString('#FFFFFF'),
-    );
-    final cellStyle = xls.CellStyle(
-      bold: true,
-      fontSize: 14,
-      fontFamily: 'Arial',
-      horizontalAlign: xls.HorizontalAlign.Center,
-      verticalAlign: xls.VerticalAlign.Center,
-    );
-
-    final headers = [
-      '#',
-      'اليوم و التاريخ',
-      ...widget.jokerNames.map((n) => appSettings.nameOps == 'two'
-          ? n
-          : displayPersonName(n, appSettings.nameOps)),
-    ];
-    for (int c = 0; c < headers.length; c++) {
-      final cell =
-          s.cell(xls.CellIndex.indexByColumnRow(columnIndex: c, rowIndex: 0));
-      cell.value = xls.TextCellValue(headers[c]);
-      cell.cellStyle = headerStyle;
-    }
-
-    for (int d = 0; d < 6; d++) {
-      final dt = weekStart.add(Duration(days: d));
-      final row = d + 1;
-      final c0 =
-          s.cell(xls.CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: row));
-      c0.value = xls.IntCellValue(row);
-      c0.cellStyle = cellStyle;
-
-      final c1 =
-          s.cell(xls.CellIndex.indexByColumnRow(columnIndex: 1, rowIndex: row));
-      c1.value = xls.TextCellValue(formatArabicDate(dt));
-      c1.cellStyle = cellStyle;
-
-      for (int j = 0; j < widget.jokerNames.length; j++) {
-        final name = widget.jokerNames[j];
-        final val = data['$d']?[name] ?? '';
-        final cell = s.cell(
-            xls.CellIndex.indexByColumnRow(columnIndex: j + 2, rowIndex: row));
-        cell.value = xls.TextCellValue(val);
-        cell.cellStyle = cellStyle;
-      }
-    }
-
-    applyTemplateStyle(
-      s,
-      7,
-      headers.length,
-      [8.0, 32.0, ...List.filled(widget.jokerNames.length, 28.0)],
+    // v8: شيت التشغيل = شيت الجواكر للشركة بالظبط + بعده باقي الجواكر (المؤقت واللي ظاهرين)
+    final templateBytes = await loadTemplateBytes('جوكر.xlsx', 'assets/joker.xlsx');
+    final bytes = buildOperationalSheetBytes(
+      templateBytes: templateBytes,
+      weekStart: weekStart,
+      data: data,
+      shownJokers: widget.jokerNames,
+      rules: currentRules,
+      tempJokers: tempJokerNames(widget.employees),
+      gov: teamGov(widget.employees),
     );
 
     final endDt = weekStart.add(const Duration(days: 5));
@@ -7572,13 +8043,9 @@ class _WeeklyTabState extends State<WeeklyTab> {
     final fileName =
         'شيت التشغيل من ${weekStart.day}-${weekStart.month} الي ${endDt.day}-${endDt.month}.xlsx';
     final file = File('${dir.path}/$fileName');
-    final raw = ex.encode();
-    final bytes = raw == null ? null : tidyExcelPackageXlsx(raw);
-    if (bytes != null) {
-      await file.writeAsBytes(bytes);
-      widget.onNotify('تم حفظ $fileName في مجلد A2R Team');
-      if (mounted) await showExportedFileSheet(context, file.path, fileName);
-    }
+    await file.writeAsBytes(bytes);
+    widget.onNotify('تم حفظ $fileName في مجلد A2R Team');
+    if (mounted) await showExportedFileSheet(context, file.path, fileName);
   }
 
   Future<void> _exportCompanyJokersSheet() async {
@@ -7805,6 +8272,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
                 final data = _getOrBuildWeek();
                 data['$dayIndex'] ??= {};
                 data['$dayIndex']![jokerName] = val;
+                markManualCell(data, dayIndex, jokerName); // v8
                 if (sameShort(jokerName, currentRules.moharamBasic)) {
                   String? moharamJokerKey;
                   for (final k in widget.jokerNames) {
@@ -7949,10 +8417,9 @@ class _WeeklyTabState extends State<WeeklyTab> {
                   }),
                 ),
                 OutlinedButton.icon(
-                  onPressed: () => _confirmRegenerate(() =>
-                      widget.onUpdateJokers(weekKey, _generateSmartWeek())),
+                  onPressed: _smartUpdate,
                   icon: const Icon(Icons.auto_awesome_rounded),
-                  label: const Text('تحديث ذكي من الإجازات'),
+                  label: const Text('تحديث ذكي (إجازات + تكليف + قواعد)'),
                 ),
               ],
             ),
@@ -10293,7 +10760,7 @@ class _RulesScreenState extends State<RulesScreen> {
             tempJokers: tempJokerNames(widget.employees));
         return [
           _ordered('الجواكر في الشيت (بالترتيب):', r.companyJokers, _companyOpts,
-              max: 4),
+              max: appSettings.companyJokerCount),
           Text('اللي هيطلع في الشيت دلوقتي: ${sheet4.join('، ')}',
               style: const TextStyle(fontSize: 12, color: Color(0xFF22C55E))),
         ];
@@ -10484,12 +10951,13 @@ class _RulesScreenState extends State<RulesScreen> {
       ),
     );
     if (target == null || !mounted) return;
-    final builtins = kBuiltinOrder
+    var builtins = kBuiltinOrder
         .where((k) => kBuiltinTarget[k] == target && !r.isOn(k))
         .toList();
-    final customs = kCustomRuleTypeLabels.entries
-        .where((e) => customRuleTarget(e.key) == target)
-        .toList();
+    // v8: «جوكر مثبت في وحدة» بقت اختيار واحد (ببدلاء وقت إجازته أو من غير)
+    final pinBoth = builtins.contains(kBAjami) && builtins.contains(kBMontaza);
+    if (pinBoth) builtins = builtins.where((k) => k != kBMontaza).toList();
+    final customs = customKindsFor(target).entries.toList();
     final pick = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -10506,7 +10974,9 @@ class _RulesScreenState extends State<RulesScreen> {
             children: [
               ...builtins.map((k) => ListTile(
                     dense: true,
-                    title: Text(kBuiltinLabels[k] ?? k),
+                    title: Text(pinBoth && k == kBAjami
+                        ? 'جوكر مثبت في وحدة (ببدلاء وقت إجازته أو من غير)'
+                        : (kBuiltinLabels[k] ?? k)),
                     onTap: () => Navigator.pop(ctx, 'b:$k'),
                   )),
               ...customs.map((e) => ListTile(
@@ -10524,7 +10994,14 @@ class _RulesScreenState extends State<RulesScreen> {
       ),
     );
     if (pick == null || !mounted) return;
-    if (pick.startsWith('b:')) {
+    if (pick == 'b:$kBAjami' && pinBoth) {
+      final m = await pickOption(context, 'جوكر مثبت في وحدة', {
+        kBAjami: 'ليه بدلاء بالترتيب وقت إجازته',
+        kBMontaza: 'من غير بدلاء (مثبت طول ما الوحدة بأساسي واحد)',
+      }, kBAjami);
+      if (m == null || !mounted) return;
+      _set(() => r.addBuiltin(m));
+    } else if (pick.startsWith('b:')) {
       _set(() => r.addBuiltin(pick.substring(2)));
     } else {
       await _editCustom(null, newType: pick.substring(2));
@@ -10552,95 +11029,97 @@ class _RulesScreenState extends State<RulesScreen> {
         ],
       );
 
-  /// الوحدات + اسم كل وحدة في شيت ManPower + المحافظة (بيانات — مش قاعدة).
-  Widget _unitsCard() => Card(
-        color: const Color(0xFF1E293B),
-        margin: const EdgeInsets.only(bottom: 12),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        child: ExpansionTile(
-          title: const Text('الوحدات والمحافظة',
-              style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+  /// v8: الوحدات والمحافظة بقت في مكان واحد (الإعدادات ← الوحدات) — كانت متكررة هنا.
+  Widget _unitsCard() => const Card(
+        color: Color(0xFF1E293B),
+        margin: EdgeInsets.only(bottom: 12),
+        child: ListTile(
+          dense: true,
+          leading: Icon(Icons.apartment_rounded, color: Colors.white54),
+          title: Text('الوحدات والمحافظة', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
           subtitle: Text(
-              '${_unitOpts().length} وحدة — ${r.gov.isEmpty ? 'المحافظة من التيم' : r.gov}',
-              style: const TextStyle(fontSize: 11, color: Colors.white60)),
-          childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-          children: [
-            const Text(
-                'الوحدات بتيجي من التيم والقواعد وكمان اللي تكتبها هنا. '
-                'لو اسم الوحدة في شيت ManPower مختلف اضغط عليها واكتبه.',
-                style: TextStyle(fontSize: 11, color: Colors.white60)),
-            const SizedBox(height: 8),
-            ..._unitOpts().map((u) {
-              final sheet = r.unitSheetNames[u] ?? '';
-              final mine = r.units.any((x) => normalizeAr(x) == normalizeAr(u));
-              return ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title: Text(u),
-                subtitle: sheet.isEmpty
-                    ? null
-                    : Text('في ManPower: $sheet',
-                        style: const TextStyle(fontSize: 11)),
-                onTap: () async {
-                  final t = await _askText('اسم «$u» في شيت ManPower',
-                      initial: sheet, hint: 'فاضي = زي ما هو');
-                  if (t == null || !mounted) return;
-                  _set(() {
-                    if (t.isEmpty) {
-                      r.unitSheetNames.remove(u);
-                    } else {
-                      r.unitSheetNames[u] = t;
-                    }
-                  });
-                },
-                trailing: mine
-                    ? IconButton(
-                        icon: const Icon(Icons.close_rounded,
-                            size: 18, color: Colors.redAccent),
-                        onPressed: () => _set(() => r.units
-                            .removeWhere((x) => normalizeAr(x) == normalizeAr(u))),
-                      )
-                    : null,
-              );
-            }),
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: TextButton.icon(
-                onPressed: () async {
-                  final t = await _askText('اسم الوحدة', hint: 'اكتب اسم الوحدة');
-                  if (t == null || t.isEmpty || !mounted) return;
-                  _set(() => _addUnit(t));
-                },
-                icon: const Icon(Icons.add_rounded, size: 18),
-                label: const Text('وحدة جديدة'),
-              ),
-            ),
-            ListTile(
-              dense: true,
-              contentPadding: EdgeInsets.zero,
-              title: const Text('المحافظة (بتتكتب في الشيتات)'),
-              subtitle: Text(r.gov.isEmpty
-                  ? 'فاضية = اللي أغلب التيم فيها (${teamGov(widget.employees).isEmpty ? '—' : teamGov(widget.employees)})'
-                  : r.gov),
-              trailing: const Icon(Icons.edit_rounded, size: 18),
-              onTap: () async {
-                final t = await _askText('المحافظة', initial: r.gov);
-                if (t == null || !mounted) return;
-                _set(() => r.gov = t);
-              },
-            ),
-          ],
+              'بقوا في مكان واحد: الإعدادات ← الوحدات (إضافة، ترتيب، تغيير الاسم، الاسم في ManPower، المحافظة).',
+              style: TextStyle(fontSize: 11, color: Colors.white60)),
         ),
       );
+
+  /// v8: محرر «جوكر ليه وحدات معينة يروحها كل أسبوع»
+  List<Widget> _weeklyEditor(CustomRule c, List<String> units, StateSetter setD) {
+    void setDay(int i, int d) {
+      while (c.days.length < c.units.length) {
+        c.days.add(0);
+      }
+      c.days[i] = d;
+    }
+
+    final remaining = units.where((u) => !c.units.any((x) => normalizeAr(x) == normalizeAr(u))).toList();
+    return [
+      const Text('الوحدات اللي بيروحها كل أسبوع (واليوم اختياري):',
+          style: TextStyle(fontSize: 12, color: Colors.white70)),
+      const SizedBox(height: 4),
+      if (c.units.isEmpty)
+        const Text('لسه مفيش وحدات', style: TextStyle(fontSize: 12, color: Colors.white38)),
+      for (var i = 0; i < c.units.length; i++)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Row(children: [
+            Expanded(child: Text(c.units[i], style: const TextStyle(fontSize: 13))),
+            SizedBox(
+              width: 120,
+              child: DropdownButtonFormField<int>(
+                key: ValueKey('wd|${c.id}|$i|${c.units[i]}'),
+                initialValue: c.dayOf(i),
+                isExpanded: true,
+                decoration: const InputDecoration(isDense: true, border: OutlineInputBorder()),
+                items: [
+                  const DropdownMenuItem(value: 0, child: Text('أي يوم', style: TextStyle(fontSize: 12))),
+                  ...kWorkWeekdays.map((d) => DropdownMenuItem(
+                      value: d, child: Text(arabicWeekdays[d - 1], style: const TextStyle(fontSize: 12)))),
+                ],
+                onChanged: (v) => setD(() => setDay(i, v ?? 0)),
+              ),
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.close_rounded, size: 18),
+              onPressed: () => setD(() {
+                if (i < c.days.length) c.days.removeAt(i);
+                c.units.removeAt(i);
+              }),
+            ),
+          ]),
+        ),
+      Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: remaining
+            .map((u) => ActionChip(
+                  avatar: const Icon(Icons.add_rounded, size: 16),
+                  label: Text(u, style: const TextStyle(fontSize: 12)),
+                  onPressed: () => setD(() {
+                    while (c.days.length < c.units.length) {
+                      c.days.add(0);
+                    }
+                    c.units.add(u);
+                    c.days.add(0);
+                  }),
+                ))
+            .toList(),
+      ),
+      const SizedBox(height: 4),
+      const Text(
+          'من غير أيام: بيتوزع على الوحدات دي طول الأسبوع. ولو وحدة منهم ناقصها حد (إجازة أو تكليف) بيروحها تغطية الأول. لو هو إجازة أو متكلف مش بيتحرك.',
+          style: TextStyle(fontSize: 11, color: Colors.white54)),
+    ];
+  }
 
   Future<void> _editCustom(CustomRule? existing, {String? newType}) async {
     final c = existing?.copy() ??
         CustomRule(
             id: DateTime.now().microsecondsSinceEpoch.toString(),
-            type: newType ?? kRuleCover);
+            type: newType ?? kRuleWeekly);
     final target = customRuleTarget(c.type);
-    final kinds = Map<String, String>.fromEntries(kCustomRuleTypeLabels.entries
-        .where((e) => customRuleTarget(e.key) == target));
+    final kinds = customKindsFor(target);
     final units = _unitOpts();
     final res = await showDialog<CustomRule>(
       context: context,
@@ -10688,7 +11167,7 @@ class _RulesScreenState extends State<RulesScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   DropdownButtonFormField<String>(
-                    initialValue: c.type,
+                    initialValue: familyOf(c.type).first,
                     isExpanded: true,
                     decoration: const InputDecoration(
                         labelText: 'نوع القاعدة',
@@ -10700,8 +11179,44 @@ class _RulesScreenState extends State<RulesScreen> {
                             child: Text(e.value,
                                 style: const TextStyle(fontSize: 13))))
                         .toList(),
-                    onChanged: (v) => setD(() => c.type = v ?? kRuleCover),
+                    onChanged: (v) => setD(() => c.type = v ?? kRuleWeekly),
                   ),
+                  // v8: الطريقة جوه النوع الواحد
+                  if (familyOf(c.type).length > 1) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      children: familyOf(c.type)
+                          .map((t) => ChoiceChip(
+                                label: Text(kModeLabels[t] ?? t, style: const TextStyle(fontSize: 12)),
+                                selected: c.type == t,
+                                onSelected: (_) => setD(() {
+                                  // الوحدة/اليوم بيتنقلوا بين الطرق عشان متكتبهمش تاني
+                                  if (t == kRuleWeekly && c.units.isEmpty && c.unit.trim().isNotEmpty) {
+                                    c.units = [c.unit];
+                                    c.days = [c.type == kRuleFixedDay ? c.weekday : 0];
+                                  }
+                                  if (t != kRuleWeekly && c.unit.trim().isEmpty && c.units.isNotEmpty) {
+                                    c.unit = c.units.first;
+                                    if (t == kRuleFixedDay && c.dayOf(0) != 0) c.weekday = c.dayOf(0);
+                                  }
+                                  c.type = t;
+                                }),
+                              ))
+                          .toList(),
+                    ),
+                    Text(
+                        c.type == kRuleWeekly
+                            ? 'بيروح الوحدات دي كل أسبوع (بيوم أو من غير)، ولو واحدة ناقصها حد يغطيها الأول.'
+                            : c.type == kRuleCover
+                                ? 'بيفضل مكانه، ويروح الوحدة بس لما يبقى فيها إجازة أو حد متكلف برّه ومحدش بيغطيها.'
+                                : c.type == kRuleFixedDay
+                                    ? 'يوم واحد في الأسبوع في وحدة واحدة، وباقي الأيام مكانه.'
+                                    : c.type == kRuleNotTogether
+                                        ? 'تحذير لو الاتنين اتسجلوا إجازة نفس اليوم.'
+                                        : 'تحذير لو الاتنين في نفس الوحدة نفس اليوم.',
+                        style: const TextStyle(fontSize: 11, color: Colors.white54)),
+                  ],
                   const SizedBox(height: 10),
                   if (c.type == kRuleGroup) ...[
                     TextFormField(
@@ -10792,6 +11307,8 @@ class _RulesScreenState extends State<RulesScreen> {
                         c.person2,
                         (v) => c.person2 = v,
                         _namesWith(c.person2))
+                  else if (c.type == kRuleWeekly)
+                    ..._weeklyEditor(c, units, setD)
                   else
                     DropdownButtonFormField<String>(
                       initialValue: units.contains(c.unit) ? c.unit : null,
@@ -11135,10 +11652,85 @@ class _Sec extends StatelessWidget {
       );
 }
 
-/// سطر «ثابت» (مايتغيرش عشان شيتات الشركة).
+const String kSheetNote = 'لو غيّرتها شكل شيت الشركة هيتغير عن القالب';
+const List<String> kSheetDayNames = ['السبت', 'الأحد', 'الاتنين', 'التلات', 'الأربع', 'الخميس', 'الجمعة'];
+
+String sheetDaysLabel(AppSettings s) {
+  if (s.sheetDaysDefault) return '٦ أيام: السبت ← الخميس (زي القالب)';
+  return s.daysInSheet.map((d) => kSheetDayNames[d]).join('، ');
+}
+
+String colsLabel(Map<String, int> m, Map<String, int> def) {
+  final same = def.keys.every((k) => m[k] == def[k]);
+  final parts = (def.keys.toList()..sort((a, b) => m[a]!.compareTo(m[b]!)))
+      .map((k) => '${colIndexToLetters(m[k]!)}: ${kColLabels[k]}')
+      .join(' • ');
+  return same ? 'زي قالب الشركة ($parts)' : parts;
+}
+
+/// تعديل أماكن الأعمدة: كل حاجة في عمود (A, B, …) ومينفعش عمودين في نفس المكان.
+Future<Map<String, int>?> editColsDialog(BuildContext context, String title,
+    Map<String, int> cur, Map<String, int> def, {Set<int> reserved = const {}}) {
+  final m = Map<String, int>.from(cur);
+  return showDialog<Map<String, int>>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(builder: (ctx, setD) {
+      final dup = m.values.toSet().length != m.length;
+      final clash = m.values.any(reserved.contains);
+      return AlertDialog(
+        backgroundColor: const Color(0xFF1E293B),
+        title: Text(title, style: const TextStyle(fontSize: 15)),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            for (final k in def.keys)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(kColLabels[k] ?? k, style: const TextStyle(fontSize: 13)),
+                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.remove_circle_outline_rounded),
+                      onPressed: m[k]! > 1 ? () => setD(() => m[k] = m[k]! - 1) : null),
+                  SizedBox(
+                      width: 30,
+                      child: Text(colIndexToLetters(m[k]!),
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(fontWeight: FontWeight.bold))),
+                  IconButton(
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.add_circle_outline_rounded),
+                      onPressed: m[k]! < 30 ? () => setD(() => m[k] = m[k]! + 1) : null),
+                ]),
+              ),
+            if (dup)
+              const Text('في عمودين في نفس المكان', style: TextStyle(color: Colors.redAccent, fontSize: 12)),
+            if (clash)
+              const Text('العمود ده بتاع الأعداد (من «قواعد ManPower»)',
+                  style: TextStyle(color: Colors.redAccent, fontSize: 12)),
+            const Text(kSheetNote, style: TextStyle(fontSize: 11, color: Colors.amberAccent)),
+          ]),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => setD(() => m
+                ..clear()
+                ..addAll(def)),
+              child: const Text('زي القالب')),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+          FilledButton(
+              onPressed: dup || clash ? null : () => Navigator.pop(ctx, m),
+              child: const Text('حفظ')),
+        ],
+      );
+    }),
+  );
+}
+
+/// سطر معلومة بس (v8: مفيش حاجة مقفولة — ده للعرض زي رقم الإصدار).
 Widget fixedTile(String title, String value) => ListTile(
       dense: true,
-      leading: const Icon(Icons.lock_outline_rounded, size: 18, color: Colors.white38),
+      leading: const Icon(Icons.info_outline_rounded, size: 18, color: Colors.white38),
       title: Text(title, style: const TextStyle(fontSize: 13)),
       subtitle: Text(value, style: const TextStyle(fontSize: 11, color: Colors.white54)),
     );
@@ -11300,6 +11892,57 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (mounted) setState(() {});
   }
 
+  // v8: كل حاجة في الشيتات بتتعدل + ملحوظة إن ده بيغيّر شكل شيت الشركة
+  Widget _sheetTile(String title, String value, VoidCallback onTap) => ListTile(
+        dense: true,
+        title: Text(title, style: const TextStyle(fontSize: 13)),
+        subtitle: Text('$value\n$kSheetNote',
+            style: const TextStyle(fontSize: 11, color: Colors.white54)),
+        isThreeLine: true,
+        trailing: const Icon(Icons.chevron_left_rounded),
+        onTap: onTap,
+      );
+
+  Future<void> _editCols(String title, Map<String, int> cur, Map<String, int> def,
+      void Function(Map<String, int>) set) async {
+    final m = await editColsDialog(context, title, cur, def);
+    if (m != null) await _save(() => set(m));
+  }
+
+  Future<void> _pickDays() async {
+    final sel = s.daysInSheet.toSet();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          backgroundColor: const Color(0xFF1E293B),
+          title: const Text('أيام الشيت', style: TextStyle(fontSize: 15)),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            for (var d = 0; d < 7; d++)
+              CheckboxListTile(
+                dense: true,
+                value: sel.contains(d),
+                title: Text(kSheetDayNames[d]),
+                subtitle: d == 6
+                    ? const Text('الجمعة مفيهاش توزيع — الخانات هتطلع فاضية',
+                        style: TextStyle(fontSize: 11, color: Colors.white54))
+                    : null,
+                onChanged: (v) => setD(() => v == true ? sel.add(d) : sel.remove(d)),
+              ),
+            const Text(kSheetNote, style: TextStyle(fontSize: 11, color: Colors.amberAccent)),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+            FilledButton(
+                onPressed: sel.isEmpty ? null : () => Navigator.pop(ctx, true),
+                child: const Text('تمام')),
+          ],
+        ),
+      ),
+    );
+    if (ok == true) await _save(() => s.sheetDays = (sel.toList()..sort()));
+  }
+
   @override
   Widget build(BuildContext context) {
     final units = orderedUnits(allUnitOptions(currentRules, widget.employees));
@@ -11389,7 +12032,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 if (mounted) setState(() {});
               },
             ),
-            fixedTile('الإجازات اليدوية (من «إضافات الشهر»)', 'بتتخصم من رصيد السنة'),
+            SwitchListTile(
+              dense: true,
+              value: s.manualDeduct,
+              title: const Text('الإجازات اليدوية (من «إضافات الشهر») بتتخصم من رصيد السنة',
+                  style: TextStyle(fontSize: 13)),
+              subtitle: const Text('لو قفلتها: بتطلع في ManPower بس ومبتتخصمش من الرصيد',
+                  style: TextStyle(fontSize: 11, color: Colors.white54)),
+              onChanged: (v) => _save(() => s.manualDeduct = v),
+            ),
           ]),
           _Sec(Icons.assessment_rounded, 'إعدادات تقفيل الشهر (ManPower)',
               sub: 'الفترة الحالية ${formatDateIso(pf)} ← ${formatDateIso(pt)}', [
@@ -11408,11 +12059,48 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _nameTile('الاسم في شيت الجواكر (الشركة)', s.nameCompany, (v) => s.nameCompany = v),
             _nameTile('الاسم في شيت المشرف', s.nameSup, (v) => s.nameSup = v),
             _nameTile('الاسم في جدول الجواكر (التشغيل)', s.nameOps, (v) => s.nameOps = v),
-            fixedTile('جواكر شيت الشركة', '٤ جواكر بالظبط (من قاعدة «جواكر شيت الشركة»)'),
-            fixedTile('أيام الشيت', '٦ أيام: السبت ← الخميس'),
-            fixedTile('شكل التاريخ', formatArabicDate(DateTime(2026, 11, 27))),
-            fixedTile('أماكن الأعمدة', 'زي قالب الشركة بالظبط'),
-            fixedTile('كتابة التغطية والإجازة', '«الوحدة (تغطية)» و«إجازة»'),
+            NumTile(
+                title: 'عدد جواكر شيت الشركة',
+                sub: '${s.companyJokerCount == 4 ? 'الافتراضي ٤ زي القالب' : 'الافتراضي ٤ — أكتر من ٤ بيزوّد أعمدة بنفس الشكل'}\n$kSheetNote',
+                value: s.companyJokerCount,
+                min: 1,
+                max: 12,
+                onChanged: (v) => _save(() => s.companyJokerCount = v)),
+            _sheetTile('أيام الشيت', sheetDaysLabel(s), _pickDays),
+            _sheetTile('شكل التاريخ', sheetDate(DateTime(2026, 11, 27), s), () async {
+              final v = await pickOption(context, 'شكل التاريخ', kDateFmts, s.dateFmt);
+              if (v != null) await _save(() => s.dateFmt = v);
+            }),
+            _sheetTile('أماكن الأعمدة — شيت الجواكر', colsLabel(s.jokCols, kDefaultJokCols),
+                () => _editCols('أعمدة شيت الجواكر', s.jokCols, kDefaultJokCols, (m) => s.jokCols = m)),
+            _sheetTile('أماكن الأعمدة — شيت المشرف', colsLabel(s.supCols, kDefaultSupCols),
+                () => _editCols('أعمدة شيت المشرف', s.supCols, kDefaultSupCols, (m) => s.supCols = m)),
+            _sheetTile('كتابة التغطية', 'الوحدة ${s.covWord}'.trim(), () async {
+              final t = await askTextDialog(context, 'كلمة التغطية بعد اسم الوحدة',
+                  initial: s.covWord, hint: kDefaultCovWord);
+              if (t == null) return;
+              await _save(() => s.covWord = t);
+            }),
+            _sheetTile('كتابة الإجازة', s.leaveWord, () async {
+              final t = await askTextDialog(context, 'كلمة الإجازة في الشيت',
+                  initial: s.leaveWord, hint: kDefaultLeaveWord);
+              if (t == null) return;
+              await _save(() => s.leaveWord = t.isEmpty ? kDefaultLeaveWord : t);
+            }),
+            ListTile(
+              dense: true,
+              leading: const Icon(Icons.restart_alt_rounded),
+              title: const Text('رجّع شكل الشيتات زي قالب الشركة', style: TextStyle(fontSize: 13)),
+              onTap: () => _save(() {
+                s.companyJokerCount = 4;
+                s.sheetDays = List<int>.from(kDefaultSheetDays);
+                s.dateFmt = 'default';
+                s.jokCols = Map<String, int>.from(kDefaultJokCols);
+                s.supCols = Map<String, int>.from(kDefaultSupCols);
+                s.covWord = kDefaultCovWord;
+                s.leaveWord = kDefaultLeaveWord;
+              }),
+            ),
           ]),
           _Sec(Icons.rule_rounded, 'قواعد التوزيع', [
             ListTile(
@@ -11577,6 +12265,24 @@ class _UnitsScreenState extends State<UnitsScreen> {
         label: const Text('وحدة جديدة'),
       ),
       body: Column(children: [
+        // v8: المحافظة اتنقلت هنا من شاشة القواعد (كانت متكررة)
+        ListTile(
+          dense: true,
+          leading: const Icon(Icons.location_city_rounded),
+          title: const Text('المحافظة (بتتكتب في الشيتات)', style: TextStyle(fontSize: 13)),
+          subtitle: Text(
+              r.gov.isEmpty
+                  ? 'فاضية = اللي أغلب التيم فيها (${teamGov(widget.employees).isEmpty ? '—' : teamGov(widget.employees)})'
+                  : r.gov,
+              style: const TextStyle(fontSize: 11, color: Colors.white54)),
+          trailing: const Icon(Icons.edit_rounded, size: 18),
+          onTap: () async {
+            final t = await askTextDialog(context, 'المحافظة', initial: r.gov);
+            if (t == null) return;
+            r.gov = t;
+            await _save();
+          },
+        ),
         ListTile(
           dense: true,
           leading: const Icon(Icons.text_fields_rounded),
@@ -11846,7 +12552,18 @@ class _ManPowerSettingsScreenState extends State<ManPowerSettingsScreen> {
               title: const Text('رجّع القالب الأصلي', style: TextStyle(fontSize: 13)),
               onTap: _resetTemplate,
             ),
-          fixedTile('أعمدة الشيت', 'ثابتة زي قالب الشركة (# • الاسم • الوحدة • المحافظة • ...)'),
+          ListTile(
+            dense: true,
+            title: const Text('أماكن أعمدة الشيت', style: TextStyle(fontSize: 13)),
+            subtitle: Text('${colsLabel(s.mpCols, kDefaultMpCols)}\n$kSheetNote',
+                style: const TextStyle(fontSize: 11, color: Colors.white54)),
+            trailing: const Icon(Icons.chevron_left_rounded),
+            onTap: () async {
+              final m = await editColsDialog(context, 'أعمدة شيت ManPower', s.mpCols, kDefaultMpCols,
+                  reserved: {5, 6, 7, 8, 9, 10, 11, 13});
+              if (m != null) await _save(() => s.mpCols = m);
+            },
+          ),
         ]),
         _Sec(Icons.rule_folder_rounded, 'قواعد ManPower', sub: 'كل نوع بيتحسب في أنهي عمود', [
           ...kMpSourceTypes.map((t) => ListTile(
