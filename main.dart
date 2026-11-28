@@ -5363,8 +5363,14 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     }
 
     if (empStr != null) {
-      final list = jsonDecode(empStr) as List;
-      employees = list.map((e) => Employee.fromJson(e)).toList();
+      // v12: مفتاح اتلف (حفظ اتقطع مثلاً) ما يقفلش التطبيق — نرجع للافتراضي
+      // والنسخة الاحتياطية التلقائية بترجّع البيانات من شاشة النسخ.
+      try {
+        final list = jsonDecode(empStr) as List;
+        employees = list.map((e) => Employee.fromJson(e)).toList();
+      } catch (_) {
+        employees = _defaultTeam();
+      }
     } else {
       employees = _defaultTeam();
     }
@@ -5373,28 +5379,40 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     ensureUnits(currentRules, employees);
 
     if (recStr != null) {
-      final list = jsonDecode(recStr) as List;
-      records = list.map((e) => DailyRecord.fromJson(e)).toList();
+      try {
+        final list = jsonDecode(recStr) as List;
+        records = list.map((e) => DailyRecord.fromJson(e)).toList();
+      } catch (_) {
+        records = <DailyRecord>[];
+      }
     }
 
     if (jkrStr != null) {
-      final raw = jsonDecode(jkrStr) as Map<String, dynamic>;
-      weeklyJokers = raw.map((wk, days) => MapEntry(
-            wk,
-            (days as Map<String, dynamic>).map((d, mp) => MapEntry(
-                  d,
-                  (mp as Map<String, dynamic>)
-                      .map((k, v) => MapEntry(k, v.toString())),
-                )),
-          ));
+      try {
+        final raw = jsonDecode(jkrStr) as Map<String, dynamic>;
+        weeklyJokers = raw.map((wk, days) => MapEntry(
+              wk,
+              (days as Map<String, dynamic>).map((d, mp) => MapEntry(
+                    d,
+                    (mp as Map<String, dynamic>)
+                        .map((k, v) => MapEntry(k, v.toString())),
+                  )),
+            ));
+      } catch (_) {
+        weeklyJokers = {};
+      }
     }
 
     if (supStr != null) {
-      final raw = jsonDecode(supStr) as Map<String, dynamic>;
-      weeklySupervisors = raw.map((wk, list) => MapEntry(
-            wk,
-            (list as List).map((e) => SupervisorMove.fromJson(e)).toList(),
-          ));
+      try {
+        final raw = jsonDecode(supStr) as Map<String, dynamic>;
+        weeklySupervisors = raw.map((wk, list) => MapEntry(
+              wk,
+              (list as List).map((e) => SupervisorMove.fromJson(e)).toList(),
+            ));
+      } catch (_) {
+        weeklySupervisors = {};
+      }
     }
 
     // توحيد الأسماء (حسب جدول الأسماء في القواعد) في البيانات القديمة
@@ -6403,6 +6421,8 @@ class _MainHomeScreenState extends State<MainHomeScreen>
       TeamTab(
         employees: employees,
         records: records,
+        weeklyJokers: weeklyJokers,
+        weeklySupervisors: weeklySupervisors,
         onChanged: () async {
           setState(() {});
           await _saveAll();
@@ -8743,6 +8763,98 @@ class _WeeklyTabState extends State<WeeklyTab> {
     return warnings;
   }
 
+  /// v11: اختيارات المشاركة في تاب الأسبوع: الجداول أو إجازات الأسبوع (بنسختين).
+  Future<void> _showWeekShareOptions() async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: const Color(0xFF1E293B),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (c) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 16, 20, 4),
+              child: Text('مشاركة عبر واتساب',
+                  style:
+                      TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+            ),
+            ListTile(
+              leading: const Icon(Icons.table_chart_rounded,
+                  color: Color(0xFF22C55E)),
+              title: const Text('الجداول الأسبوعية'),
+              subtitle: const Text('جدول الجواكر أو خط سير المشرف'),
+              onTap: () => Navigator.pop(c, 'tables'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.event_busy_rounded,
+                  color: Color(0xFF22C55E)),
+              title: const Text('إجازات الأسبوع - بالتغطية'),
+              subtitle:
+                  const Text('مع اسم من يغطّي كل إجازة - تُرسل للجواكر'),
+              onTap: () => Navigator.pop(c, 'leavesCov'),
+            ),
+            ListTile(
+              leading:
+                  const Icon(Icons.groups_rounded, color: Color(0xFF22C55E)),
+              title: const Text('إجازات الأسبوع - من غير التغطية'),
+              subtitle:
+                  const Text('الأسماء والإجازات فقط - تُرسل للفريق كله'),
+              onTap: () => Navigator.pop(c, 'leavesPlain'),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !mounted) return;
+    if (choice == 'tables') {
+      await _copyWeeklyWhatsApp();
+    } else {
+      await _copyWeekLeavesWhatsApp(withCoverage: choice == 'leavesCov');
+    }
+  }
+
+  /// v11: إجازات وحالات الأسبوع كله يوم بيوم، بنفس شكل تقرير اليوم.
+  /// withCoverage = true: يظهر مين بيغطي (للجواكر)؛ false: من غير التغطية (للفريق كله).
+  Future<void> _copyWeekLeavesWhatsApp({required bool withCoverage}) async {
+    final endDt = weekStart.add(const Duration(days: 5));
+    final sb = StringBuffer();
+    sb.writeln(
+        '🌴 *إجازات الأسبوع*\nمن ${formatArabicDate(weekStart)} إلى ${formatArabicDate(endDt)}');
+    sb.writeln('━━━━━━━━━━━━━━━━');
+    var total = 0;
+    var daysWith = 0;
+    for (var d = 0; d < 6; d++) {
+      final dt = weekStart.add(Duration(days: d));
+      final iso = formatDateIso(dt);
+      final recs = widget.records.where((r) => r.date == iso).toList();
+      sb.writeln('\n📅 *${weekdayName(dt)} (${formatArabicDate(dt)}):*');
+      if (recs.isEmpty) {
+        sb.writeln('✅ لا توجد إجازات');
+      } else {
+        total += recs.length;
+        daysWith++;
+        for (final r in recs) {
+          final cov = withCoverage && r.coveredBy.isNotEmpty
+              ? ' ← تغطية: *${appName(r.coveredBy)}*'
+              : '';
+          final note = r.notes.isNotEmpty ? ' (${r.notes})' : '';
+          sb.writeln(
+              '🔹 *${appName(r.employeeName)}* (${r.unit}) — ${r.type}$cov$note');
+        }
+      }
+    }
+    sb.writeln('\n━━━━━━━━━━━━━━━━');
+    sb.writeln(
+        'الإجمالي: $total ${total == 1 ? 'حالة' : 'حالات'} في $daysWith ${daysWith == 1 ? 'يوم' : 'أيام'}');
+    sb.writeln('⚡ *A2R Team*');
+    await shareTextToWhatsApp(sb.toString());
+    widget.onNotify('نُسخت إجازات الأسبوع — اختر واتساب من القائمة 📋');
+  }
+
   Future<void> _copyWeeklyWhatsApp() async {
     final endDt = weekStart.add(const Duration(days: 5));
     final sb = StringBuffer();
@@ -9159,9 +9271,9 @@ class _WeeklyTabState extends State<WeeklyTab> {
         title: const Text('جداول الخميس الأسبوعية'),
         actions: [
           IconButton(
-            tooltip: 'أرسل الجدول عبر واتساب',
+            tooltip: 'مشاركة عبر واتساب',
             icon: const Icon(Icons.share_rounded, color: Color(0xFF22C55E)),
-            onPressed: _copyWeeklyWhatsApp,
+            onPressed: _showWeekShareOptions,
           ),
         ],
       ),
@@ -9979,6 +10091,8 @@ class _MonthlyTabState extends State<MonthlyTab> {
 class TeamTab extends StatefulWidget {
   final List<Employee> employees;
   final List<DailyRecord> records;
+  final Map<String, Map<String, Map<String, String>>> weeklyJokers;
+  final Map<String, List<SupervisorMove>> weeklySupervisors;
   final Future<void> Function() onChanged;
   final Future<void> Function() onBackup;
   final Future<void> Function() onRestore;
@@ -9995,6 +10109,8 @@ class TeamTab extends StatefulWidget {
     super.key,
     required this.employees,
     required this.records,
+    required this.weeklyJokers,
+    required this.weeklySupervisors,
     required this.onChanged,
     required this.onBackup,
     required this.onRestore,
@@ -10309,6 +10425,25 @@ class _TeamTabState extends State<TeamTab> {
                       }
                     }
                     currentRules.renamePerson(oldShort, newShort);
+                    // v12: والأسابيع المحفوظة (مفاتيحها أسماء الجواكر) وجدول المشرف
+                    // يتنقلوا للاسم الجديد — زي ما بيحصل عند تغيير اسم الوحدة.
+                    for (final wk in widget.weeklyJokers.values) {
+                      for (final day in wk.values) {
+                        for (final k in day.keys.toList()) {
+                          if (sameShort(k, oldShort)) {
+                            final v = day.remove(k);
+                            if (v != null) day[newShort] = v;
+                          }
+                        }
+                      }
+                    }
+                    for (final list in widget.weeklySupervisors.values) {
+                      for (final m in list) {
+                        if (sameShort(m.supervisorName, oldShort)) {
+                          m.supervisorName = newShort;
+                        }
+                      }
+                    }
                   }
                   emp.name = nameCtrl.text.trim();
                   emp.unit = unitCtrl.text.trim();
