@@ -6863,6 +6863,78 @@ String? matchRosterUnitKey(String rawUnit) {
   }
 
 /// مين متواجد في كل وحدة في يوم معيّن (نفس منطق شاشة «المتواجدين في الوحدة»).
+/// v14: حالة الجوكر في يوم معيّن، بتظهر جنب اسمه في قايمة «تغطية بواسطة».
+/// مشغول = عنده إجازة/غياب اليوم ده، أو متكلّف، أو متسجل بيغطي حد تاني،
+/// أو متحطّ في وحدة اليوم ده (شيت الجواكر/الوحدات). غير كده = متاح.
+/// للعرض بس، مش بيمنع الاختيار.
+class JokerDayStatus {
+  final bool busy;
+  final bool onLeave;
+  final String label;
+  const JokerDayStatus(this.busy, this.label, {this.onLeave = false});
+}
+
+JokerDayStatus jokerDayStatusFor({
+  required String joker,
+  required List<DailyRecord> dayRecords,
+  required Map<String, List<Map<String, String>>> roster,
+  Set<String> reserveNames = const {},
+}) {
+  final n = normalizeAr(shortName(joker));
+  for (final r in dayRecords) {
+    if (normalizeAr(shortName(r.employeeName)) != n) continue;
+    if (isLeaveType(r.type)) {
+      return JokerDayStatus(true, r.type == 'غياب' ? 'غياب' : 'إجازة',
+          onLeave: true);
+    }
+  }
+  for (final entry in roster.entries) {
+    for (final p in entry.value) {
+      if (normalizeAr(shortName(p['name'] ?? '')) != n) continue;
+      final tag = p['tag'] ?? '';
+      if (tag.startsWith('تغطية لـ')) {
+        return JokerDayStatus(true, 'بيغطي ${entry.key}');
+      }
+      for (final r in dayRecords) {
+        if (r.type == 'تكليف' &&
+            normalizeAr(shortName(r.employeeName)) == n) {
+          return JokerDayStatus(true, 'مكلّف ${entry.key}');
+        }
+      }
+      return JokerDayStatus(true, 'في ${entry.key}');
+    }
+  }
+  if (reserveNames.contains(n)) return const JokerDayStatus(false, 'متاح (احتياطي)');
+  return const JokerDayStatus(false, 'متاح');
+}
+
+/// v14: نفس خريطة شيت الجواكر اللي computeUnitRoster بيستخدمها لليوم ده
+/// (المحفوظة يدوياً، وإلا المحسوبة ذكياً) — عشان نعرف مين «احتياطي».
+Map<String, String> jokerSheetDayMapFor({
+  required DateTime date,
+  required List<Employee> employees,
+  required List<DailyRecord> records,
+  required List<String> jokerNames,
+  required Map<String, Map<String, Map<String, String>>> weeklyJokers,
+  required bool rotationSwapped,
+}) {
+  final sat = getNearestSaturday(date);
+  final wkKey = formatDateIso(sat);
+  final dayIdx = date.difference(sat).inDays;
+  return (dayIdx >= 0 &&
+          dayIdx < 6 &&
+          weeklyJokers.containsKey(wkKey) &&
+          weeklyJokers[wkKey]?['$dayIdx'] != null)
+      ? weeklyJokers[wkKey]!['$dayIdx']!
+      : buildSmartDayJokerMap(
+          dt: date,
+          jokerNames: jokerNames,
+          employees: employees,
+          records: records,
+          rotationSwapped: rotationSwapped,
+        );
+}
+
 Map<String, List<Map<String, String>>> computeUnitRoster({
   required DateTime date,
   required List<DailyRecord> dayRecords,
@@ -8240,6 +8312,48 @@ class _DailyTabState extends State<DailyTab> {
         .map((e) => shortName(e.name))
         .toSet()
         .toList();
+    // v14: حالة كل جوكر في يوم السجل (متاح / مشغول) — بتتحسب مرة لكل يوم
+    String statusIso = '';
+    Map<String, JokerDayStatus> statusByJoker = {};
+    Map<String, JokerDayStatus> jokerStatuses(DateTime d) {
+      final iso = formatDateIso(d);
+      if (iso == statusIso) return statusByJoker;
+      statusIso = iso;
+      final map = <String, JokerDayStatus>{};
+      try {
+        final others = widget.records.where((r) => r.id != editing?.id).toList();
+        final dayRecs = others.where((r) => r.date == iso).toList();
+        final roster = computeUnitRoster(
+          date: d,
+          dayRecords: dayRecs,
+          employees: widget.employees,
+          records: others,
+          jokerNames: widget.jokerNames,
+          weeklyJokers: widget.weeklyJokers,
+          rotationSwapped: widget.rotationSwapped,
+        );
+        final sheet = jokerSheetDayMapFor(
+          date: d,
+          employees: widget.employees,
+          records: others,
+          jokerNames: widget.jokerNames,
+          weeklyJokers: widget.weeklyJokers,
+          rotationSwapped: widget.rotationSwapped,
+        );
+        final reserve = {
+          for (final e in sheet.entries)
+            if (e.value.trim() == 'احتياطي') normalizeAr(shortName(e.key))
+        };
+        for (final j in jokers) {
+          map[j] = jokerDayStatusFor(
+              joker: j, dayRecords: dayRecs, roster: roster, reserveNames: reserve);
+        }
+      } catch (_) {
+        // لو حصل أي خطأ القايمة بتظهر بالأسماء بس زي الأول
+      }
+      statusByJoker = map;
+      return map;
+    }
 
     showModalBottomSheet<void>(
       context: context,
@@ -8459,15 +8573,64 @@ class _DailyTabState extends State<DailyTab> {
                       initialValue: coveredBy.isEmpty || !jokers.contains(coveredBy)
                           ? null
                           : coveredBy,
+                      isExpanded: true,
                       decoration: const InputDecoration(
                         labelText: 'تغطية بواسطة (اختياري)',
                         border: OutlineInputBorder(),
                       ),
+                      // v14: الاختيار بيظهر بالاسم بس، والقايمة فيها الحالة جنب كل اسم
+                      selectedItemBuilder: (_) => [
+                        const Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: Text('بدون تغطية')),
+                        ...jokers.map((j) => Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: Text(j, overflow: TextOverflow.ellipsis))),
+                      ],
                       items: [
                         const DropdownMenuItem(
                             value: '', child: Text('بدون تغطية')),
-                        ...jokers.map(
-                            (j) => DropdownMenuItem(value: j, child: Text(j))),
+                        ...jokers.map((j) {
+                          final st = jokerStatuses(recordDate)[j];
+                          if (st == null) {
+                            return DropdownMenuItem(value: j, child: Text(j));
+                          }
+                          final c = !st.busy
+                              ? const Color(0xFF22C55E)
+                              : st.onLeave
+                                  ? Colors.redAccent
+                                  : Colors.orangeAccent;
+                          return DropdownMenuItem(
+                            value: j,
+                            child: Row(
+                              children: [
+                                Expanded(
+                                    child: Text(j,
+                                        overflow: TextOverflow.ellipsis)),
+                                const SizedBox(width: 8),
+                                Flexible(
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 8, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: c.withOpacity(0.15),
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(
+                                          color: c.withOpacity(0.6)),
+                                    ),
+                                    child: Text(st.label,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.bold,
+                                            color: c)),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }),
                       ],
                       onChanged: (v) => setModal(() => coveredBy = v ?? ''),
                     ),
