@@ -1125,8 +1125,56 @@ Future<List<int>> renderTableImagePng({
   return bd.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes);
 }
 
+// ==================== v15: نسخة واحدة بس من كل شيت وصورته ====================
+// سبب الصورة المغمّشة: الصورة الجديدة كانت بتتكتب فوق القديمة بنفس الاسم، وأندرويد
+// (المعرض/عارض الصور/واتساب) فاكر مقاس ومعاينة الملف القديم بنفس المسار، فبيعرض
+// الجديدة بمقاس القديمة ⇒ مغمّشة. الحل: الصورة الجديدة باسم جديد (فيه الساعة)،
+// وقبل أي تصدير بنمسح النسخ القديمة من نفس الشيت بس (إكسل + صورة).
+// المسح في فولدر A2R Team نفسه بس (مش جوه Backups أو Templates)، ولأسماء الشيت ده بس.
+
+/// اسم ملف شيت أسبوعي (أي أسبوع)، إكسل أو صورة (بالساعة أو من غيرها).
+RegExp weeklyExportPattern(String title) => RegExp('^${RegExp.escape(title)}'
+    r' من \d{1,2}-\d{1,2} الي \d{1,2}-\d{1,2}( \(\d{2}-\d{2}-\d{2}\))?\.(xlsx|png)$');
+
+/// اسم ملف ManPower من قالب الاسم في الإعدادات ({y} و {m}) — أي شهر.
+RegExp manPowerExportPattern(String fileTemplate) {
+  var n = fileTemplate.trim().isEmpty ? kDefaultMpFile : fileTemplate.trim();
+  n = n.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+  if (n.toLowerCase().endsWith('.xlsx')) n = n.substring(0, n.length - 5);
+  final sb = StringBuffer('^');
+  final re = RegExp(r'\{y\}|\{m\}');
+  var last = 0;
+  for (final m in re.allMatches(n)) {
+    sb.write(RegExp.escape(n.substring(last, m.start)));
+    sb.write(m.group(0) == '{y}' ? r'\d{4}' : r'\d{1,2}');
+    last = m.end;
+  }
+  sb.write(RegExp.escape(n.substring(last)));
+  sb.write(r'\.xlsx$');
+  return RegExp(sb.toString(), caseSensitive: false);
+}
+
+/// هل الملف ده نسخة قديمة من نفس الشيت؟ (ملفات json/النسخ الاحتياطية عمرها ما بتطابق)
+bool isOldExportName(String name, RegExp pattern) =>
+    !name.toLowerCase().endsWith('.json') && pattern.hasMatch(name);
+
+/// بيمسح النسخ القديمة من شيت معيّن (إكسل + صورة) من فولدر A2R Team نفسه بس.
+Future<void> deleteOldExports(Directory dir, RegExp pattern) async {
+  try {
+    await for (final e in dir.list(followLinks: false)) {
+      if (e is! File) continue;
+      final name = e.path.split('/').last;
+      if (!isOldExportName(name, pattern)) continue;
+      try {
+        await e.delete();
+      } catch (_) {}
+    }
+  } catch (_) {}
+}
+
 /// بيحفظ صورة الشيت جنب ملف الإكسل. لو حصل أي خطأ بيرجع null
 /// والإكسل بيتصدر عادي من غير الصورة.
+/// v15: اسم الصورة فيه الساعة عشان أندرويد مايعرضش معاينة الصورة القديمة.
 Future<String?> saveSheetImage({
   required Directory dir,
   required String xlsxFileName,
@@ -1135,7 +1183,10 @@ Future<String?> saveSheetImage({
 }) async {
   try {
     final png = await renderTableImagePng(headers: headers, rows: rows);
-    final imgName = xlsxFileName.replaceAll(RegExp(r'\.xlsx$'), '.png');
+    final now = DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    final imgName = xlsxFileName.replaceAll(RegExp(r'\.xlsx$'),
+        ' (${two(now.hour)}-${two(now.minute)}-${two(now.second)}).png');
     final f = File('${dir.path}/$imgName');
     await f.writeAsBytes(png);
     return f.path;
@@ -9455,10 +9506,35 @@ class _WeeklyTabState extends State<WeeklyTab> {
     final dir = await getA2RDirectory();
     final fileName =
         'شيت التشغيل من ${weekStart.day}-${weekStart.month} الي ${endDt.day}-${endDt.month}.xlsx';
+    await deleteOldExports(dir, weeklyExportPattern('شيت التشغيل')); // v15
     final file = File('${dir.path}/$fileName');
     await file.writeAsBytes(bytes);
     widget.onNotify('تم حفظ $fileName في مجلد A2R Team');
-    if (mounted) await showExportedFileSheet(context, file.path, fileName);
+    // v15: صورة لشيت التشغيل زي شيت الشركة — جواكر الشركة وبعدهم باقي الجواكر
+    final opCompany = companySheetJokers(widget.jokerNames, currentRules,
+        tempJokers: tempJokerNames(widget.employees));
+    final opNames = [
+      ...opCompany,
+      ...widget.jokerNames.where((n) => !opCompany.any((c) => sameShort(c, n))),
+    ];
+    final imgPath = await saveSheetImage(
+      dir: dir,
+      xlsxFileName: fileName,
+      headers: ['#', 'اليوم و التاريخ', 'المحافظه', ...opNames],
+      rows: List.generate(6, (d) {
+        final dt = weekStart.add(Duration(days: d));
+        return [
+          '${d + 1}',
+          formatArabicDate(dt),
+          'الإسكندرية',
+          for (final n in opNames) data['$d']?[n] ?? '',
+        ];
+      }),
+    );
+    if (mounted) {
+      await showExportedFileSheet(context, file.path, fileName,
+          imagePath: imgPath);
+    }
   }
 
   Future<void> _exportCompanyJokersSheet() async {
@@ -9479,6 +9555,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
     final dir = await getA2RDirectory();
     final fileName =
         'جدول الزيارات للجواكر من ${weekStart.day}-${weekStart.month} الي ${endDt.day}-${endDt.month}.xlsx';
+    await deleteOldExports(dir, weeklyExportPattern('جدول الزيارات للجواكر')); // v15
     final file = File('${dir.path}/$fileName');
     await file.writeAsBytes(outBytes);
     widget.onNotify(
@@ -9522,6 +9599,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
     final dir = await getA2RDirectory();
     final fileName =
         'جدول الزيارات للمشرفين من ${weekStart.day}-${weekStart.month} الي ${endDt.day}-${endDt.month}.xlsx';
+    await deleteOldExports(dir, weeklyExportPattern('جدول الزيارات للمشرفين')); // v15
     final file = File('${dir.path}/$fileName');
     await file.writeAsBytes(outBytes);
     widget.onNotify('تم حفظ شيت المشرفين بنفس القالب الأصلي');
@@ -10424,6 +10502,7 @@ class _MonthlyTabState extends State<MonthlyTab> {
 
     final dir = await getA2RDirectory();
     final fileName = manPowerFileName(fromDate);
+    await deleteOldExports(dir, manPowerExportPattern(appSettings.mpFile)); // v15
     final file = File('${dir.path}/$fileName');
     await file.writeAsBytes(outBytes);
     final prefs = await SharedPreferences.getInstance();
