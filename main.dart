@@ -1891,6 +1891,8 @@ void applyCustomRulesToDay({
       (r.coveredBy.isNotEmpty && sameShort(r.coveredBy, name)));
 
   String unitKey(String u) => matchUnitKeyGlobal(u) ?? u;
+  // v17 (طلب أحمد): ناس «زر التناوب» أساسيين في وحدتهم — مبيتاخدوش بدل إجازة / تغطية
+  bool rotPerson(String k) => TR.isRotationPersonName(k);
 
   // 0) يوم راحة: لا يُوزَّع الموظف في ذلك اليوم (يصبح احتياطي).
   // الأولوية للقواعد الأساسية والسجلات: من عليه سجل لا يُلمس.
@@ -1942,7 +1944,7 @@ void applyCustomRulesToDay({
       if (k == null || recordDriven(k) || offToday(k)) continue;
       if (dayMap[k] != bases[k]) continue; // القواعد الأساسية أو يوم ثابت حركوه
     String? pick;
-    for (final u in r.coverMains ? r.units : const <String>[]) {
+    for (final u in (r.coverMains && !rotPerson(k)) ? r.units : const <String>[]) {
       final uk = unitKey(u);
       if (TR.unitClosedOn(uk, dt)) continue;
       if (unitPulledCount(uk, dayRecs, linkEmployees, tasks: tasks, uncoveredOnly: true) > 0 &&
@@ -1987,7 +1989,7 @@ void applyCustomRulesToDay({
     String? k;
     for (final p in r.people) {
       final cand = keyFor(p);
-      if (cand == null || recordDriven(cand) || offToday(cand)) continue;
+      if (cand == null || recordDriven(cand) || offToday(cand) || rotPerson(cand)) continue;
       final curC = dayMap[cand] ?? '';
       if (curC == 'إجازة' || curC.contains('(')) continue;
       k = cand;
@@ -2005,7 +2007,7 @@ void applyCustomRulesToDay({
   }
 
   bool isFree(String k) {
-    if (recordDriven(k) || offToday(k)) return false;
+    if (recordDriven(k) || offToday(k) || rotPerson(k)) return false;
     final cur = dayMap[k] ?? '';
     if (cur == 'إجازة' || cur.contains('(')) return false;
     return cur == bases[k];
@@ -2576,6 +2578,17 @@ class TeamRules {
       out.add(m);
     }
     return out;
+  }
+
+  /// v17 (طلب أحمد): الفرد ده من ناس «زر التناوب» (الأول أو شريك في أي نسخة تناوب)؟
+  bool isRotationPersonName(String n) {
+    if (n.trim().isEmpty) return false;
+    for (final m in rotationRules()) {
+      if (sameShort(n, '${m['rotationLead'] ?? ''}')) return true;
+      final ps = (m['partners'] as List?)?.map((e) => '$e') ?? const <String>[];
+      if (ps.any((p) => sameShort(n, p))) return true;
+    }
+    return false;
   }
 
   /// نسخ قاعدة «جوكر مربوط بأساسي».
@@ -4394,18 +4407,6 @@ Map<String, String> buildSmartDayJokerMap({
     return isLead ? b : a;
   }
 
-  /// v13: الوحدة الناقصة اللي جوكرَي التناوب يغطوها — بأي سبب كان النقص،
-  /// ولو الاتنين ناقصين مفيش تحويل (مش هنقدر نغطي الاتنين).
-  String? rotationCoverOf(String n) {
-    final m = rotationRuleOf(n);
-    if (m == null) return null;
-    final a = '${m['rotUnitA'] ?? ''}', b = '${m['rotUnitB'] ?? ''}';
-    if (a.isEmpty || b.isEmpty) return null;
-    final aShort = unitHasLeave(a);
-    final bShort = unitHasLeave(b);
-    if (aShort == bShort) return null;
-    return aShort ? a : b;
-  }
 
   /// الوحدة التانية في زوج التناوب (مكان الشريك) — بتستخدمها قاعدة المربوط بأساسي.
   String rotationOtherUnitOf(String n) {
@@ -4417,8 +4418,23 @@ Map<String, String> buildSmartDayJokerMap({
     return sameShort(own, a) ? b : a;
   }
 
-  bool rotationTaken(String n) => rotationCoverOf(n) != null;
+  /// v18 (طلب أحمد): لو وحدة من وحدتي التناوب فيها إجازة والتانية لأ ← الاتنين بيتنقلوا لها
+  /// وبيبقوا «أساسي» فيها (اسم الوحدة بس، من عدد قوتها — مش «تغطية» ولا بدل الإجازة).
+  /// ولو الاتنين ناقصين مفيش نقل.
+  String? rotationCoverOf(String n) {
+    final m = rotationRuleOf(n);
+    if (m == null) return null;
+    final a = '${m['rotUnitA'] ?? ''}', b = '${m['rotUnitB'] ?? ''}';
+    if (a.isEmpty || b.isEmpty) return null;
+    final aShort = unitHasLeave(a);
+    final bShort = unitHasLeave(b);
+    if (aShort == bShort) return null;
+    return aShort ? a : b;
+  }
+
+  // v17 (طلب أحمد): ناس التناوب أساسيين — عمرهم ما يتاخدوا بدل إجازة / تغطية بالسلاسل والاحتياطي
   bool isRotationMember(String n) => rotationRuleOf(n) != null;
+  bool rotationTaken(String n) => isRotationMember(n);
   bool isRotationLeadName(String n) {
     final m = rotationRuleOf(n);
     return m != null && sameShort(n, '${m['rotationLead'] ?? ''}');
@@ -4702,14 +4718,9 @@ Map<String, String> buildSmartDayJokerMap({
     // 4ب. v9: احتياطي جوكر غايب (كارت «الجوكر ووحداته»)
     final ac = awayCover[nNorm];
     if (ac != null) return '$ac (تغطية)';
-    // 5. قاعدة التناوب: لو أي وحدة من وحدتي التناوب نقصت، جوكرَي التناوب الاتنين فيها
-    if (isRotationMember(nNorm)) {
-      final cover = rotationCoverOf(nNorm);
-      if (cover != null) {
-        return defaultUnit == cover ? cover : '$cover (تغطية)';
-      }
-      return defaultUnit;
-    }
+    // 5. قاعدة التناوب — v18 (طلب أحمد): أساسي في وحدة التناوب بتاعته (حسب زر التناوب).
+    // لو وحدة من الوحدتين فيها إجازة ← الاتنين بيتنقلوا لها «أساسي» (اسم الوحدة بس، من عدد قوتها).
+    if (isRotationMember(nNorm)) return rotationCoverOf(nNorm) ?? defaultUnit;
     // 7. الجوكر المربوط: وحدات تغطيته وقت الإجازة فقط
     final mohCovers = moharamRuleOf(nNorm);
     if (mohCovers != null &&
@@ -4730,7 +4741,7 @@ Map<String, String> buildSmartDayJokerMap({
     }
     // 9. v9: كارت الجوكر: وحداته التانية ووحدات الاحتياطي «لو ناقصها حد» (بالترتيب)
     final card = cardOf(nNorm);
-    if (card != null && cardIsFixed(card)) {
+    if (card != null && cardIsFixed(card) && !isRotationMember(nNorm)) {
       final list = <String>[
         for (var i = 0; i < card.backups.length; i++)
           if (card.whenOf(i) != kWhenAway) card.backups[i],
@@ -4941,6 +4952,10 @@ void markStrengthCover({
   }
 
   bool inSheet(String n) => jokerNames.any((j) => sameShort(j, n));
+  // v17: ناس «زر التناوب» = أساسيين في الوحدة اللي هم فيها (مش تغطية)
+  bool isRot(String n) =>
+      rules.isRotationPersonName(n) ||
+      normalizeAr(empOf(n)?.unit ?? '').contains('تناوب');
   final basics = <String, int>{};
   void addBasic(String? uk, [int d = 1]) {
     if (uk == null || uk.isEmpty) return;
@@ -4984,6 +4999,32 @@ void markStrengthCover({
     if (v.isEmpty || v == 'إجازة' || v == 'احتياطي') continue;
     final uk = matchUnitKeyGlobal(v);
     if (uk == null) continue;
+    if (isRot(j) && !keep.contains(j)) {
+      final rec = dayRecs.any((r) =>
+          (r.type == 'تكليف' && sameShort(r.employeeName, j)) ||
+          (r.coveredBy.isNotEmpty && sameShort(r.coveredBy, j)));
+      if (!rec) {
+        // v17: «الوحدة (تغطية)» اللي اتحفظت قبل كده لواحد من التناوب ← اسم الوحدة بس (أساسي)
+        if (v.contains('(تغطية)')) dayMap[j] = v.replaceAll('(تغطية)', '').trim();
+        addBasic(uk);
+        continue;
+      }
+    }
+    // v18 (طلب أحمد): الجوكر المؤقت قاعد في وحدته هو = أساسي فيها (مش تغطية)
+    final te = empOf(j);
+    if (te != null &&
+        te.role == kRoleTempJoker &&
+        matchUnitKeyGlobal(te.unit) == uk &&
+        !keep.contains(j)) {
+      final rec = dayRecs.any((r) =>
+          (r.type == 'تكليف' && sameShort(r.employeeName, j)) ||
+          (r.coveredBy.isNotEmpty && sameShort(r.coveredBy, j)));
+      if (!rec) {
+        if (v.contains('(تغطية)')) dayMap[j] = v.replaceAll('(تغطية)', '').trim();
+        addBasic(uk);
+        continue;
+      }
+    }
     if (v.contains('(')) {
       covered[uk] = (covered[uk] ?? 0) + 1;
       continue;
@@ -7201,6 +7242,10 @@ JokerDayStatus jokerDayStatusFor({
       if (tag.startsWith('تغطية لـ')) {
         return JokerDayStatus(true, 'بيغطي ${entry.key}');
       }
+      // v17: ناس التناوب أساسيين في وحدتهم — مش بدل إجازة
+      if (tag.startsWith('تناوب')) {
+        return JokerDayStatus(true, 'أساسي في ${entry.key}');
+      }
       for (final r in dayRecords) {
         if (r.type == 'تكليف' &&
             normalizeAr(shortName(r.employeeName)) == n) {
@@ -7405,7 +7450,8 @@ Map<String, List<Map<String, String>>> computeUnitRoster({
         final targetUnit = _matchUnitKey(sheetVal);
         if (targetUnit != null) {
           final isCov = sheetVal.contains('تغطية');
-          final isRot = normalizeAr(emp.unit).contains('تناوب');
+          final isRot = normalizeAr(emp.unit).contains('تناوب') ||
+              currentRules.isRotationPersonName(sName);
           roster[targetUnit]!.add({
             'name': sName,
             'tag': isCov
@@ -7917,6 +7963,16 @@ JokerStripStatus jokerStripStatusFor({
       }
       if (tag.startsWith('تكليف') || tag.contains(':')) {
         return JokerStripStatus('task', 'مكلّف ${e.key}');
+      }
+      // v17: واحد من ناس «زر التناوب» قاعد في وحدة = أساسي فيها
+      if (tag.startsWith('تناوب')) {
+        return JokerStripStatus('home', 'أساسي — ${e.key}');
+      }
+      // v18: الجوكر المؤقت قاعد في وحدته هو = أساسي فيها
+      if (emp != null &&
+          emp.role == kRoleTempJoker &&
+          matchUnitKeyGlobal(emp.unit) == e.key) {
+        return JokerStripStatus('home', 'أساسي — ${e.key}');
       }
       // v16: أساسي (مش جوكر) ظاهر في جدول الجواكر وقاعد في وحدته = من عدد الوحدة مش فاضي
       if (emp != null &&
@@ -13827,7 +13883,8 @@ class _RulesScreenState extends State<RulesScreen> {
         return 'ثابت في وحدته ما دام فيها موظف أساسي واحد فقط، وإذا عُيّن أساسي آخر ينتقل إلى موقعه الثاني.';
       case kBRotation:
         return 'الأول في الوحدة الأولى وشريكه في الثانية، وزر التناوب في الأسبوع يبدّل مكانيهما. '
-            'وإذا كانت في الوحدة الثانية إجازة يذهب الاثنان إليها. لا يظهر الزر إلا إذا وُجدت هذه القاعدة.';
+            'كل واحد منهم أساسي في وحدته ومن عدد قوتها. وإذا كانت في إحدى الوحدتين إجازة ينتقل الاثنان إليها أساسيين '
+            '(من عدد قوتها، وليس «تغطية»)، ولا يُؤخذ أحدهما بدل إجازة في غيرها. لا يظهر الزر إلا إذا وُجدت هذه القاعدة.';
       case kBSupRoute:
         return 'وحدة المشرف ثلاثة أيام (السبت والإثنين والأربعاء)، والأحد وحدة واحدة من المتعارضة، '
             'والثلاثاء والخميس من المرنة، والمنفذ مرة في الشهر على الأكثر. وبدون هذه القاعدة يُكتب شيت المشرف يدويًا.';
