@@ -13,40 +13,61 @@ import 'package:open_filex/open_filex.dart';
 import 'package:archive/archive.dart';
 import 'package:xml/xml.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await TeamTheme.load();
   runApp(const A2RTeamApp());
 }
 
-class A2RTeamApp extends StatelessWidget {
+class A2RTeamApp extends StatefulWidget {
   const A2RTeamApp({super.key});
+
+  @override
+  State<A2RTeamApp> createState() => _A2RTeamAppState();
+}
+
+class _A2RTeamAppState extends State<A2RTeamApp> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    TeamTheme.platform =
+        WidgetsBinding.instance.platformDispatcher.platformBrightness;
+    TeamTheme.rev.addListener(_onTheme);
+  }
+
+  @override
+  void dispose() {
+    TeamTheme.rev.removeListener(_onTheme);
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangePlatformBrightness() {
+    TeamTheme.platform =
+        WidgetsBinding.instance.platformDispatcher.platformBrightness;
+    if (TeamTheme.mode == 'system') TeamTheme.rev.value++;
+  }
+
+  /// v19: تغيير الثيم — كل الشاشات المفتوحة بتتبني تاني بالألوان الجديدة.
+  void _onTheme() {
+    if (!mounted) return;
+    setState(() {});
+    void rebuild(Element el) {
+      el.markNeedsBuild();
+      el.visitChildren(rebuild);
+    }
+
+    (context as Element).visitChildren(rebuild);
+  }
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'A2R Team',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        brightness: Brightness.dark,
-        scaffoldBackgroundColor: const Color(0xFF0F172A),
-        colorScheme: const ColorScheme.dark(
-          primary: Color(0xFF22C55E),
-          secondary: Color(0xFF38BDF8),
-          surface: Color(0xFF1E293B),
-          error: Color(0xFFEF4444),
-        ),
-        appBarTheme: const AppBarTheme(
-          backgroundColor: Color(0xFF0F172A),
-          elevation: 0,
-          centerTitle: true,
-          titleTextStyle: TextStyle(
-            fontSize: 20,
-            fontWeight: FontWeight.bold,
-            color: Colors.white,
-          ),
-        ),
-      ),
+      theme: TeamTheme.themeData(),
       builder: (context, child) {
         return Directionality(
           textDirection: TextDirection.rtl,
@@ -1214,7 +1235,7 @@ Future<void> showExportedFileSheet(
   if (!context.mounted) return;
   await showModalBottomSheet(
     context: context,
-    backgroundColor: const Color(0xFF1E293B),
+    backgroundColor: kcSurf,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
@@ -1226,8 +1247,8 @@ Future<void> showExportedFileSheet(
         children: [
           Row(
             children: [
-              const Icon(Icons.description_rounded,
-                  color: Color(0xFF22C55E), size: 28),
+              Icon(Icons.description_rounded,
+                  color: kcPri, size: 28),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -1241,7 +1262,7 @@ Future<void> showExportedFileSheet(
                     Text(
                       fileName,
                       style:
-                          const TextStyle(fontSize: 12, color: Colors.white60),
+                          TextStyle(fontSize: 12, color: kcT60),
                       overflow: TextOverflow.ellipsis,
                     ),
                   ],
@@ -1252,8 +1273,8 @@ Future<void> showExportedFileSheet(
           const SizedBox(height: 18),
           FilledButton.icon(
             style: FilledButton.styleFrom(
-              backgroundColor: const Color(0xFF22C55E),
-              foregroundColor: Colors.black,
+              backgroundColor: kcPri,
+              foregroundColor: kcOnPri,
               padding: const EdgeInsets.symmetric(vertical: 14),
             ),
             onPressed: () async {
@@ -1280,12 +1301,12 @@ Future<void> showExportedFileSheet(
           ),
           if (imagePath != null) ...[
             const SizedBox(height: 14),
-            const Divider(height: 1, color: Colors.white24),
+            Divider(height: 1, color: kcT24),
             const SizedBox(height: 14),
             FilledButton.icon(
               style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFF22C55E),
-                foregroundColor: Colors.black,
+                backgroundColor: kcPri,
+                foregroundColor: kcOnPri,
                 padding: const EdgeInsets.symmetric(vertical: 14),
               ),
               onPressed: () async {
@@ -4871,7 +4892,93 @@ Map<String, String> buildSmartDayJokerMap({
       coverUsed: used,
       teamRules: R,
       tasks: smartTasks);
+  // v18: الجوكر اللي بيكمّل عدد الوحدة = «تغطية» أوتوماتيك
+  markStrengthCover(
+      dayMap: dayMap,
+      dt: dt,
+      jokerNames: jokerNames,
+      employees: employees,
+      dayRecs: dayRecs,
+      rules: R);
   return dayMap;
+}
+
+/// v18 (طلب أحمد): جوكر قاعد في وحدة ومن ضمن عددها المطلوب ← «الوحدة (تغطية)».
+/// العدد = أساسيين الوحدة الموجودين فعلاً (من غير الإجازة/الغياب/المتكلف برّه، + المتكلف جوّه)
+/// + الجواكر اللي مكتوب عندهم تغطية/تكليف هناك. الناقص للعدد المطلوب يتكمّل من الجواكر
+/// اللي مكتوب عندهم اسم الوحدة بس، بترتيب الجواكر. الزيادة تفضل زي ما هي.
+/// وحدة مقفولة / جمعة / من غير قاعدة عدد ← مفيش تغيير.
+void markStrengthCover({
+  required Map<String, String> dayMap,
+  required DateTime dt,
+  required List<String> jokerNames,
+  required List<Employee> employees,
+  required List<DailyRecord> dayRecs,
+  required TeamRules rules,
+}) {
+  if (dt.weekday == DateTime.friday) return;
+  Employee? empOf(String n) {
+    for (final e in employees) {
+      if (sameShort(e.name, n)) return e;
+    }
+    return null;
+  }
+
+  bool inSheet(String n) => jokerNames.any((j) => sameShort(j, n));
+  final basics = <String, int>{};
+  void addBasic(String? uk, [int d = 1]) {
+    if (uk == null || uk.isEmpty) return;
+    basics[uk] = (basics[uk] ?? 0) + d;
+  }
+
+  for (final e in employees) {
+    if (e.role == 'مشرف' || isJokerRole(e.role) || inSheet(e.name)) continue;
+    if (normalizeAr(e.unit).contains('تغطيات')) continue;
+    final recs = dayRecs.where((r) =>
+        (r.employeeId.isNotEmpty && r.employeeId == e.id) ||
+        sameShort(r.employeeName, e.name));
+    if (recs.any((r) => isLeaveType(r.type))) continue;
+    var uk = matchUnitKeyGlobal(e.unit);
+    if (rules.staffUnitClosedOn(e.unit, dt)) {
+      uk = matchUnitKeyGlobal(rules.closureMoveToFor(e.unit)) ?? uk;
+    }
+    final task = recs.where((r) => r.type == 'تكليف').firstOrNull;
+    if (task != null) uk = matchUnitKeyGlobal(task.unit) ?? uk;
+    addBasic(uk);
+  }
+  final covered = <String, int>{};
+  final plain = <String, List<String>>{};
+  for (final j in jokerNames) {
+    final v = (dayMap[j] ?? '').trim();
+    if (v.isEmpty || v == 'إجازة' || v == 'احتياطي') continue;
+    final uk = matchUnitKeyGlobal(v);
+    if (uk == null) continue;
+    if (v.contains('(')) {
+      covered[uk] = (covered[uk] ?? 0) + 1;
+      continue;
+    }
+    // أساسي متحط في شيت الجواكر وقاعد في وحدته = من الأساسيين مش جوكر
+    final e = empOf(j);
+    if (e != null &&
+        e.role != 'مشرف' &&
+        !isJokerRole(e.role) &&
+        matchUnitKeyGlobal(e.unit) == uk) {
+      addBasic(uk);
+      continue;
+    }
+    (plain[uk] ??= <String>[]).add(j);
+  }
+  plain.forEach((uk, list) {
+    if (rules.unitClosedOn(uk, dt)) return;
+    final req = rules.requiredIn(uk);
+    if (req <= 0) return;
+    var need = req - (basics[uk] ?? 0) - (covered[uk] ?? 0);
+    for (final j in list) {
+      if (need <= 0) break;
+      dayMap[j] = '${dayMap[j]!.trim()} (تغطية)';
+      need--;
+    }
+  });
 }
 
 
@@ -5682,7 +5789,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     final go = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: const Text('إذن الوصول للملفات',
             style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
         content: const Text(
@@ -5924,7 +6031,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     final res = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: Text('النهارده — ${weekdayName(today)} ${formatArabicDate(today)}',
             style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
         content: SizedBox(
@@ -5935,8 +6042,8 @@ class _MainHomeScreenState extends State<MainHomeScreen>
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 if (leaves.isEmpty)
-                  const Text('✅ مفيش حد إجازة النهارده',
-                      style: TextStyle(color: Color(0xFF22C55E)))
+                  Text('✅ مفيش حد إجازة النهارده',
+                      style: TextStyle(color: kcPri))
                 else ...[
                   Text('إجازات النهارده (${leaves.length}):',
                       style: const TextStyle(fontWeight: FontWeight.bold)),
@@ -5966,9 +6073,9 @@ class _MainHomeScreenState extends State<MainHomeScreen>
                   Container(
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: Colors.redAccent.withOpacity(0.15),
+                      color: kcRed.withOpacity(0.15),
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: Colors.redAccent),
+                      border: Border.all(color: kcRed),
                     ),
                     child: Text('وحدات ناقصة النهارده: ${short.join('، ')}',
                         style: const TextStyle(fontSize: 13)),
@@ -5979,9 +6086,9 @@ class _MainHomeScreenState extends State<MainHomeScreen>
                   Container(
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: Colors.amber.withOpacity(0.15),
+                      color: kcAmber.withOpacity(0.15),
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: Colors.amber),
+                      border: Border.all(color: kcAmber),
                     ),
                     child: Text('⚠️ ${warns.join('\n⚠️ ')}',
                         style: const TextStyle(fontSize: 13)),
@@ -6004,12 +6111,12 @@ class _MainHomeScreenState extends State<MainHomeScreen>
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, 'off'),
-              child: const Text('متظهرش تاني',
-                  style: TextStyle(fontSize: 12, color: Colors.white54))),
+              child: Text('متظهرش تاني',
+                  style: TextStyle(fontSize: 12, color: kcT54))),
           TextButton.icon(
               onPressed: () => Navigator.pop(ctx, 'wa'),
-              icon: const Icon(Icons.share_rounded,
-                  size: 16, color: Color(0xFF22C55E)),
+              icon: Icon(Icons.share_rounded,
+                  size: 16, color: kcPri),
               label: const Text('واتساب')),
           FilledButton(
               onPressed: () => Navigator.pop(ctx, 'ok'),
@@ -6090,7 +6197,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
       final want = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          backgroundColor: const Color(0xFF1E293B),
+          backgroundColor: kcSurf,
           title: const Text('أهلاً بيك في A2R Team',
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
           content: const Text(
@@ -6228,7 +6335,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     final go = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: const Text('قواعد التوزيع فارغة',
             style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
         content: const Text(
@@ -6256,7 +6363,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     final choice = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: Text(title,
             style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
         content: Column(
@@ -6264,8 +6371,8 @@ class _MainHomeScreenState extends State<MainHomeScreen>
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(info.label,
-                style: const TextStyle(
-                    fontWeight: FontWeight.bold, color: Color(0xFF22C55E))),
+                style: TextStyle(
+                    fontWeight: FontWeight.bold, color: kcPri)),
             const SizedBox(height: 8),
             Text('${info.employees} فرد • ${info.records} سجل'),
             const SizedBox(height: 10),
@@ -6273,7 +6380,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
               hasCurrent
                   ? 'البيانات الحالية (${employees.length} فرد • ${records.length} سجل) هتتبدل بالنسخة دي. هنحفظ نسخة أمان من الحالي الأول في فولدر Backups.'
                   : 'البيانات دي هترجع في التطبيق.',
-              style: const TextStyle(fontSize: 12, color: Colors.white70),
+              style: TextStyle(fontSize: 12, color: kcT70),
             ),
           ],
         ),
@@ -6320,7 +6427,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     }
     final picked = await showModalBottomSheet<BackupInfo>(
       context: context,
-      backgroundColor: const Color(0xFF1E293B),
+      backgroundColor: kcSurf,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -6351,7 +6458,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
                             : b.kind == 'يدوي'
                                 ? Icons.save_rounded
                                 : Icons.shield_rounded,
-                        color: const Color(0xFF22C55E),
+                        color: kcPri,
                       ),
                       title: Text(b.label, style: const TextStyle(fontSize: 13)),
                       subtitle: Text('${b.employees} فرد • ${b.records} سجل'),
@@ -6378,7 +6485,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: const Text('أهلاً بيك في A2R Team',
             style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
         content: const Text(
@@ -6454,7 +6561,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     final picked = await showDialog<File>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: const Text('اختار ملف التيم'),
         content: SizedBox(
           width: double.maxFinite,
@@ -6465,8 +6572,8 @@ class _MainHomeScreenState extends State<MainHomeScreen>
               final folder = f.parent.path.split('/').last;
               return ListTile(
                 dense: true,
-                leading: const Icon(Icons.table_view_rounded,
-                    color: Color(0xFF22C55E)),
+                leading: Icon(Icons.table_view_rounded,
+                    color: kcPri),
                 title: Text(Uri.decodeComponent(name),
                     style: const TextStyle(fontSize: 13)),
                 subtitle: Text(folder, style: const TextStyle(fontSize: 11)),
@@ -6502,7 +6609,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     final go = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: Text('هنضيف ${fresh.length} فرد'),
         content: SizedBox(
           width: double.maxFinite,
@@ -6882,15 +6989,15 @@ class _MainHomeScreenState extends State<MainHomeScreen>
             SafeArea(
               bottom: false,
               child: Material(
-                color: Colors.amber.withOpacity(0.18),
+                color: kcAmber.withOpacity(0.18),
                 child: InkWell(
                   onTap: () => setState(() => _tabIndex = 2),
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
                     child: Row(
                       children: [
-                        const Icon(Icons.notifications_active_rounded,
-                            color: Colors.amber, size: 20),
+                        Icon(Icons.notifications_active_rounded,
+                            color: kcAmber, size: 20),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
@@ -6920,8 +7027,8 @@ class _MainHomeScreenState extends State<MainHomeScreen>
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tabIndex,
-        backgroundColor: const Color(0xFF1E293B),
-        indicatorColor: const Color(0xFF22C55E).withOpacity(0.22),
+        backgroundColor: kcSurf,
+        indicatorColor: kcPri.withOpacity(0.22),
         onDestinationSelected: (i) => setState(() => _tabIndex = i),
         destinations: const [
           NavigationDestination(
@@ -7009,6 +7116,52 @@ JokerDayStatus jokerDayStatusFor({
   }
   if (reserveNames.contains(n)) return const JokerDayStatus(false, 'متاح (احتياطي)');
   return const JokerDayStatus(false, 'متاح');
+}
+
+/// v19 (طلب أحمد): قبل حفظ تكليف أو اختيار حد «يغطي» — هل الشخص ده متسجل في مكان تاني في نفس اليوم؟
+/// بيرجع رسايل التعارض (فاضية = مفيش). [dayRecords] من غير السجل اللي بيتعدّل.
+/// [sheet] خريطة شيت الجواكر لليوم (اختياري). [targetUnit] الوحدة اللي رايح لها.
+/// [selfTask] true لو ده تكليف للشخص نفسه (التكليف لنفس الوحدة بيتعامل معاه «متسجل قبل كده»).
+List<String> personDayConflicts({
+  required String person,
+  required List<DailyRecord> dayRecords,
+  Map<String, String> sheet = const {},
+  String targetUnit = '',
+  bool selfTask = false,
+}) {
+  final n = normalizeAr(shortName(person));
+  if (n.isEmpty) return const [];
+  String uk(String u) => matchUnitKeyGlobal(u) ?? u.trim();
+  final target = targetUnit.isEmpty ? '' : uk(targetUnit);
+  final out = <String>[];
+  final unitsSeen = <String>{};
+  for (final r in dayRecords) {
+    if (normalizeAr(shortName(r.employeeName)) != n) continue;
+    if (isLeaveType(r.type)) {
+      out.add(r.type == 'غياب' ? 'متسجل غياب' : 'متسجل إجازة (${r.type})');
+    } else if (r.type == 'تكليف') {
+      final u = uk(r.unit);
+      if (selfTask && u == target) continue;
+      unitsSeen.add(u);
+      out.add('متسجل تكليف في ${r.unit}');
+    }
+  }
+  for (final r in dayRecords) {
+    if (r.coveredBy.isEmpty || normalizeAr(shortName(r.coveredBy)) != n) continue;
+    final u = uk(r.unit);
+    unitsSeen.add(u);
+    out.add('بيغطي ${appName(r.employeeName)} في ${r.unit}');
+  }
+  for (final e in sheet.entries) {
+    if (normalizeAr(shortName(e.key)) != n) continue;
+    final v = e.value.trim();
+    final i = v.indexOf('(');
+    if (i <= 0) continue; // في وحدته عادي / إجازة / احتياطي
+    final u = uk(v.substring(0, i));
+    if (u == target || unitsSeen.contains(u)) continue;
+    out.add('في شيت الجواكر: $v');
+  }
+  return out;
 }
 
 /// v14: نفس خريطة شيت الجواكر اللي computeUnitRoster بيستخدمها لليوم ده
@@ -7856,7 +8009,7 @@ String todayStatusTextFor({
 Future<String?> pickQuickRecordType(BuildContext context, String name) {
   return showModalBottomSheet<String>(
     context: context,
-    backgroundColor: const Color(0xFF1E293B),
+    backgroundColor: kcSurf,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
@@ -7873,7 +8026,7 @@ Future<String?> pickQuickRecordType(BuildContext context, String name) {
             ListTile(
               leading: Icon(
                   t == 'تكليف' ? Icons.swap_horiz_rounded : Icons.event_busy_rounded,
-                  color: t == 'تكليف' ? Colors.amber : Colors.redAccent),
+                  color: t == 'تكليف' ? kcAmber : kcRed),
               title: Text(t == 'تكليف' ? 'تكليف النهارده' : 'إجازة النهارده: $t'),
               onTap: () => Navigator.pop(c, t),
             ),
@@ -7940,8 +8093,8 @@ class _ArabicCalendarDialogState extends State<ArabicCalendarDialog> {
   late DateTime month;
   final Map<String, DayMark> _cache = {};
 
-  static const _green = Color(0xFF22C55E);
-  static const _blue = Color(0xFF38BDF8);
+  static Color get _green => kcOk;
+  static Color get _blue => kcInfo;
   static const _red = Color(0xFFEF4444);
 
   @override
@@ -7984,7 +8137,7 @@ class _ArabicCalendarDialogState extends State<ArabicCalendarDialog> {
             ),
           ),
           const SizedBox(width: 4),
-          Text(t, style: const TextStyle(fontSize: 11, color: Colors.white70)),
+          Text(t, style: TextStyle(fontSize: 11, color: kcT70)),
         ],
       );
 
@@ -8005,7 +8158,7 @@ class _ArabicCalendarDialogState extends State<ArabicCalendarDialog> {
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Dialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 24),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
         child: SingleChildScrollView(
@@ -8015,7 +8168,7 @@ class _ArabicCalendarDialogState extends State<ArabicCalendarDialog> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(widget.title,
-                  style: const TextStyle(fontSize: 13, color: Colors.white60)),
+                  style: TextStyle(fontSize: 13, color: kcT60)),
               const SizedBox(height: 4),
               Text('${weekdayName(picked)} ${formatArabicDate(picked)}',
                   style: const TextStyle(
@@ -8050,8 +8203,8 @@ class _ArabicCalendarDialogState extends State<ArabicCalendarDialog> {
                                     fontSize: 12,
                                     fontWeight: FontWeight.bold,
                                     color: h == 'جمعة'
-                                        ? Colors.white38
-                                        : Colors.white70)),
+                                        ? kcT38
+                                        : kcT70)),
                           ),
                         ))
                     .toList(),
@@ -8073,7 +8226,7 @@ class _ArabicCalendarDialogState extends State<ArabicCalendarDialog> {
                   children: [
                     _dot(_blue, 'فيه تسجيلات'),
                     _dot(_red, 'فيه مشكلة'),
-                    _dot(Colors.white70, 'النهارده', ring: true),
+                    _dot(kcT70, 'النهارده', ring: true),
                   ],
                 ),
               if (pm != null && (pm.records > 0 || pm.hasProblem)) ...[
@@ -8092,12 +8245,12 @@ class _ArabicCalendarDialogState extends State<ArabicCalendarDialog> {
                       Text('${pm.records} تسجيل في اليوم ده',
                           style: const TextStyle(fontSize: 12)),
                       ...pm.problems.take(4).map((p) => Text('• $p',
-                          style: const TextStyle(
-                              fontSize: 11, color: Color(0xFFFCA5A5)))),
+                          style: TextStyle(
+                              fontSize: 11, color: kcRedSoft))),
                       if (pm.problems.length > 4)
                         Text('و ${pm.problems.length - 4} كمان',
-                            style: const TextStyle(
-                                fontSize: 11, color: Color(0xFFFCA5A5))),
+                            style: TextStyle(
+                                fontSize: 11, color: kcRedSoft)),
                     ],
                   ),
                 ),
@@ -8139,23 +8292,23 @@ class _ArabicCalendarDialogState extends State<ArabicCalendarDialog> {
     final isToday = d == today;
     Color? fill;
     Color border = Colors.transparent;
-    Color text = enabled ? Colors.white : Colors.white24;
+    Color text = enabled ? kcT : kcT24;
     if (m != null && m.hasProblem) {
       fill = _red.withOpacity(0.30);
       border = _red;
-      text = const Color(0xFFFECACA);
+      text = kcRedSofter;
     } else if (m != null && m.records > 0) {
       fill = _blue.withOpacity(0.22);
       border = _blue.withOpacity(0.6);
     }
-    if (isToday && border == Colors.transparent) border = Colors.white70;
+    if (isToday && border == Colors.transparent) border = kcT70;
     if (isSel) {
       fill = (m != null && m.hasProblem) ? _red : _green;
-      border = isToday ? Colors.white : fill;
+      border = isToday ? kcT : fill;
       text = Colors.black;
     }
     if (d.weekday == DateTime.friday && !isSel && fill == null) {
-      text = enabled ? Colors.white38 : Colors.white24;
+      text = enabled ? kcT38 : kcT24;
     }
     return SizedBox(
       height: 44,
@@ -8283,7 +8436,7 @@ class _DailyTabState extends State<DailyTab> {
         child: Row(
           children: [
             Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded,
-                color: Colors.white54, size: 20),
+                color: kcT54, size: 20),
             const SizedBox(width: 4),
             Expanded(
               child: Text(title,
@@ -8309,12 +8462,12 @@ class _DailyTabState extends State<DailyTab> {
       final st = unitBoardState(
           closed: isOff, present: members.length, req: req, members: members);
       final fg = st == 'closed'
-          ? Colors.white54
+          ? kcT54
           : st == 'short'
-              ? Colors.redAccent
+              ? kcRed
               : st == 'cover'
-                  ? Colors.amber
-                  : const Color(0xFF22C55E);
+                  ? kcAmber
+                  : kcOk;
       final away = dayRecords
           .where((r) =>
               isLeaveType(r.type) && matchUnitKeyGlobal(r.unit) == unit)
@@ -8355,7 +8508,7 @@ class _DailyTabState extends State<DailyTab> {
                 Text('إجازة: ${away.join('، ')}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 10, color: Colors.white60)),
+                    style: TextStyle(fontSize: 10, color: kcT60)),
             ],
           ),
         ),
@@ -8367,7 +8520,7 @@ class _DailyTabState extends State<DailyTab> {
               height: 10,
               decoration: BoxDecoration(color: c, shape: BoxShape.circle)),
           const SizedBox(width: 4),
-          Text(t, style: const TextStyle(fontSize: 10, color: Colors.white60)),
+          Text(t, style: TextStyle(fontSize: 10, color: kcT60)),
         ]);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -8375,10 +8528,10 @@ class _DailyTabState extends State<DailyTab> {
         Wrap(spacing: 8, runSpacing: 8, children: tiles),
         const SizedBox(height: 6),
         Wrap(spacing: 10, runSpacing: 4, children: [
-          dot(const Color(0xFF22C55E), 'كاملة'),
-          dot(Colors.amber, 'فيها حد بيغطي'),
-          dot(Colors.redAccent, 'ناقصة'),
-          dot(Colors.white54, 'مقفولة'),
+          dot(kcOk, 'كاملة'),
+          dot(kcAmber, 'فيها حد بيغطي'),
+          dot(kcRed, 'ناقصة'),
+          dot(kcT54, 'مقفولة'),
         ]),
       ],
     );
@@ -8407,12 +8560,12 @@ class _DailyTabState extends State<DailyTab> {
                 roster: roster,
                 sheetVal: jm[j] ?? '');
             final c = st.kind == 'leave'
-                ? Colors.redAccent
+                ? kcRed
                 : st.kind == 'cover'
-                    ? Colors.amber
+                    ? kcAmber
                     : st.kind == 'task'
-                        ? Colors.orangeAccent
-                        : Colors.white60;
+                        ? kcOrange
+                        : kcT60;
             final emp = _empByName(j);
             return InkWell(
               borderRadius: BorderRadius.circular(10),
@@ -8439,10 +8592,10 @@ class _DailyTabState extends State<DailyTab> {
   Widget _upcoming() {
     final up = upcomingLeaves(widget.records, DateTime.now());
     if (up.isEmpty) {
-      return const Padding(
+      return Padding(
         padding: EdgeInsets.only(bottom: 6),
         child: Text('مفيش إجازات ولا تكليفات في الـ ٧ أيام الجاية',
-            style: TextStyle(fontSize: 12, color: Colors.white54)),
+            style: TextStyle(fontSize: 12, color: kcT54)),
       );
     }
     return Column(
@@ -8454,10 +8607,10 @@ class _DailyTabState extends State<DailyTab> {
             return Padding(
               padding: const EdgeInsets.only(top: 4, bottom: 2),
               child: Text('${weekdayName(dt)} ${formatArabicDate(dt)}',
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.bold,
-                      color: Color(0xFF22C55E))),
+                      color: kcPri)),
             );
           }),
           for (final r in e.value)
@@ -8527,7 +8680,7 @@ class _DailyTabState extends State<DailyTab> {
         .toList();
     final choice = await showModalBottomSheet<String>(
       context: context,
-      backgroundColor: const Color(0xFF1E293B),
+      backgroundColor: kcSurf,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
@@ -8564,10 +8717,10 @@ class _DailyTabState extends State<DailyTab> {
               ),
             ],
             if (recs.isEmpty && emps.isEmpty)
-              const Padding(
+              Padding(
                 padding: EdgeInsets.all(16),
                 child: Text('الاسم ده مش موجود في التيم',
-                    style: TextStyle(color: Colors.white60)),
+                    style: TextStyle(color: kcT60)),
               ),
             const SizedBox(height: 8),
           ],
@@ -8613,7 +8766,7 @@ class _DailyTabState extends State<DailyTab> {
       String unit, int req, bool isOff, List<Map<String, String>> members) {
     showModalBottomSheet(
       context: context,
-      backgroundColor: const Color(0xFF1E293B),
+      backgroundColor: kcSurf,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
@@ -8636,10 +8789,10 @@ class _DailyTabState extends State<DailyTab> {
                       const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(
                     color: isOff
-                        ? const Color(0xFF38BDF8).withOpacity(0.2)
+                        ? kcInfo.withOpacity(0.2)
                         : members.length >= req
-                            ? const Color(0xFF22C55E).withOpacity(0.2)
-                            : Colors.redAccent.withOpacity(0.2),
+                            ? kcOk.withOpacity(0.2)
+                            : kcRed.withOpacity(0.2),
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: Text(
@@ -8647,10 +8800,10 @@ class _DailyTabState extends State<DailyTab> {
                     style: TextStyle(
                       fontWeight: FontWeight.bold,
                       color: isOff
-                          ? const Color(0xFF38BDF8)
+                          ? kcInfo
                           : members.length >= req
-                              ? const Color(0xFF22C55E)
-                              : Colors.redAccent,
+                              ? kcOk
+                              : kcRed,
                     ),
                   ),
                 ),
@@ -8659,14 +8812,14 @@ class _DailyTabState extends State<DailyTab> {
             const SizedBox(height: 6),
             Text(
               '${weekdayName(selectedDate)} - ${formatArabicDate(selectedDate)}',
-              style: const TextStyle(fontSize: 12, color: Colors.white60),
+              style: TextStyle(fontSize: 12, color: kcT60),
             ),
             const SizedBox(height: 4),
             Row(
               children: [
-                const Expanded(
+                Expanded(
                   child: Text('اضغط على أي اسم عشان تعدّله النهارده',
-                      style: TextStyle(fontSize: 11, color: Colors.white38)),
+                      style: TextStyle(fontSize: 11, color: kcT38)),
                 ),
                 TextButton.icon(
                   onPressed: () => _rosterAddPerson(ctx, unit, members),
@@ -8675,7 +8828,7 @@ class _DailyTabState extends State<DailyTab> {
                 ),
               ],
             ),
-            const Divider(height: 22, color: Colors.white12),
+            Divider(height: 22, color: kcT12),
             if (members.isEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 20),
@@ -8684,7 +8837,7 @@ class _DailyTabState extends State<DailyTab> {
                     isOff
                         ? 'الوحدة إجازة رسمية اليوم'
                         : 'لا يوجد أفراد متواجدين في هذه الوحدة حالياً',
-                    style: const TextStyle(color: Colors.white60),
+                    style: TextStyle(color: kcT60),
                   ),
                 ),
               )
@@ -8694,7 +8847,7 @@ class _DailyTabState extends State<DailyTab> {
                   shrinkWrap: true,
                   itemCount: members.length,
                   separatorBuilder: (_, __) =>
-                      const Divider(height: 1, color: Colors.white10),
+                      Divider(height: 1, color: kcT10),
                   itemBuilder: (_, i) {
                     final m = members[i];
                     final tag = m['tag'] ?? '';
@@ -8707,10 +8860,10 @@ class _DailyTabState extends State<DailyTab> {
                       leading: CircleAvatar(
                         radius: 16,
                         backgroundColor: isCov
-                            ? Colors.amber.withOpacity(0.2)
+                            ? kcAmber.withOpacity(0.2)
                             : isRot
-                                ? const Color(0xFF38BDF8).withOpacity(0.2)
-                                : const Color(0xFF22C55E).withOpacity(0.2),
+                                ? kcInfo.withOpacity(0.2)
+                                : kcPri.withOpacity(0.2),
                         child: Text(
                           '${i + 1}',
                           style: const TextStyle(
@@ -8726,10 +8879,10 @@ class _DailyTabState extends State<DailyTab> {
                             horizontal: 8, vertical: 4),
                         decoration: BoxDecoration(
                           color: isCov
-                              ? Colors.amber.withOpacity(0.18)
+                              ? kcAmber.withOpacity(0.18)
                               : isRot
-                                  ? const Color(0xFF38BDF8).withOpacity(0.18)
-                                  : Colors.white10,
+                                  ? kcInfo.withOpacity(0.18)
+                                  : kcT10,
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
@@ -8738,10 +8891,10 @@ class _DailyTabState extends State<DailyTab> {
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
                             color: isCov
-                                ? Colors.amber
+                                ? kcAmber
                                 : isRot
-                                    ? const Color(0xFF38BDF8)
-                                    : Colors.white70,
+                                    ? kcInfo
+                                    : kcT70,
                           ),
                         ),
                       ),
@@ -8829,7 +8982,7 @@ class _DailyTabState extends State<DailyTab> {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: const Text('تأكيد المسح',
             style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
         content: Text(
@@ -8990,7 +9143,7 @@ class _DailyTabState extends State<DailyTab> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: const Color(0xFF1E293B),
+      backgroundColor: kcSurf,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
@@ -9074,18 +9227,18 @@ class _DailyTabState extends State<DailyTab> {
                           horizontal: 12, vertical: 8),
                       decoration: BoxDecoration(
                         color: lowWarning
-                            ? Colors.redAccent.withOpacity(0.18)
-                            : Colors.white.withOpacity(0.05),
+                            ? kcRed.withOpacity(0.18)
+                            : kcT.withOpacity(0.05),
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(
                             color:
-                                lowWarning ? Colors.redAccent : Colors.white12),
+                                lowWarning ? kcRed : kcT12),
                       ),
                       child: Text(
                         'رصيد $yr المتبقي: اعتيادي ($remAnnual / ${annualBalanceFor(selectedEmp, yr)}) • عارضة ($remCasual / ${casualBalanceFor(selectedEmp, yr)})${lowWarning ? '\n⚠️ تنبيه: الرصيد منتهي!' : ''}',
                         style: TextStyle(
                           fontSize: 12,
-                          color: lowWarning ? Colors.redAccent : Colors.white70,
+                          color: lowWarning ? kcRed : kcT70,
                           fontWeight:
                               lowWarning ? FontWeight.bold : FontWeight.normal,
                         ),
@@ -9101,8 +9254,8 @@ class _DailyTabState extends State<DailyTab> {
                         label: Text(t),
                         selected: active,
                         selectedColor: t == 'تكليف'
-                            ? Colors.amber
-                            : const Color(0xFF22C55E),
+                            ? kcAmber
+                            : kcPri,
                         onSelected: (_) => setModal(() => selectedType = t),
                       );
                     }).toList(),
@@ -9149,10 +9302,10 @@ class _DailyTabState extends State<DailyTab> {
                           padding: const EdgeInsets.symmetric(vertical: 6),
                           child: Text(
                             'هيتسجل ${days.length - taken} يوم ${selectedType} (من غير الجمعة)${taken > 0 ? ' • $taken يوم متسجل قبل كده هيتعدّى' : ''}',
-                            style: const TextStyle(
+                            style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.bold,
-                                color: Color(0xFF22C55E)),
+                                color: kcPri),
                           ),
                         );
                       }),
@@ -9160,11 +9313,11 @@ class _DailyTabState extends State<DailyTab> {
                     const SizedBox(height: 6),
                   ],
                   if (isTask) ...[
-                    const Padding(
+                    Padding(
                       padding: EdgeInsets.only(bottom: 6),
                       child: Text(
                         'نوع التكليف:',
-                        style: TextStyle(fontSize: 12, color: Colors.white70),
+                        style: TextStyle(fontSize: 12, color: kcT70),
                       ),
                     ),
                     Wrap(
@@ -9176,10 +9329,10 @@ class _DailyTabState extends State<DailyTab> {
                           label: Text(st),
                           selected: active,
                           selectedColor: st == 'طوارئ'
-                              ? Colors.redAccent
+                              ? kcRed
                               : st == 'احتياطي'
-                                  ? const Color(0xFF38BDF8)
-                                  : Colors.amber,
+                                  ? kcInfo
+                                  : kcAmber,
                           onSelected: (_) => setModal(() => taskSubType = st),
                         );
                       }).toList(),
@@ -9228,10 +9381,10 @@ class _DailyTabState extends State<DailyTab> {
                             return DropdownMenuItem(value: j, child: Text(j));
                           }
                           final c = !st.busy
-                              ? const Color(0xFF22C55E)
+                              ? kcOk
                               : st.onLeave
-                                  ? Colors.redAccent
-                                  : Colors.orangeAccent;
+                                  ? kcRed
+                                  : kcOrange;
                           return DropdownMenuItem(
                             value: j,
                             child: Row(
@@ -9291,6 +9444,71 @@ class _DailyTabState extends State<DailyTab> {
                   const SizedBox(height: 16),
                   FilledButton.icon(
                     onPressed: () async {
+                      // v19: تحذير لو المكلّف / اللي هيغطي متسجل في مكان تاني نفس اليوم (مش بيمنع)
+                      final who = isTask
+                          ? shortName(selectedEmp.name)
+                          : coveredBy.trim();
+                      if (who.isNotEmpty) {
+                        final dates = (editing == null &&
+                                multiDay &&
+                                isLeaveType(selectedType))
+                            ? _rangeDays(recordDate, toDate).take(31).toList()
+                            : [recordDate];
+                        final others = widget.records
+                            .where((r) => r.id != editing?.id)
+                            .toList();
+                        final msgs = <String>[];
+                        for (final d in dates) {
+                          final iso = formatDateIso(d);
+                          var sheet = <String, String>{};
+                          try {
+                            sheet = jokerSheetDayMapFor(
+                              date: d,
+                              employees: widget.employees,
+                              records: others,
+                              jokerNames: widget.jokerNames,
+                              weeklyJokers: widget.weeklyJokers,
+                              rotationSwapped: widget.rotationSwapped,
+                            );
+                          } catch (_) {}
+                          final c = personDayConflicts(
+                            person: who,
+                            dayRecords:
+                                others.where((r) => r.date == iso).toList(),
+                            sheet: sheet,
+                            targetUnit: isTask ? taskUnit : selectedEmp.unit,
+                            selfTask: isTask,
+                          );
+                          for (final m in c) {
+                            msgs.add(dates.length > 1
+                                ? '${formatArabicDate(d)}: $m'
+                                : m);
+                          }
+                        }
+                        if (msgs.isNotEmpty) {
+                          final go = await showDialog<bool>(
+                            context: ctx,
+                            builder: (dctx) => AlertDialog(
+                              backgroundColor: kcSurf,
+                              title: const Text('خد بالك'),
+                              content: SingleChildScrollView(
+                                child: Text(
+                                    '${appName(who)} ${dates.length > 1 ? 'في الأيام دي' : 'في اليوم ده'}:\n${msgs.take(12).map((m) => '• $m').join('\n')}${msgs.length > 12 ? '\n…' : ''}'),
+                              ),
+                              actions: [
+                                TextButton(
+                                    onPressed: () => Navigator.pop(dctx, false),
+                                    child: const Text('ارجع')),
+                                FilledButton(
+                                    onPressed: () => Navigator.pop(dctx, true),
+                                    child: const Text('سجّل برضو')),
+                              ],
+                            ),
+                          );
+                          if (go != true) return;
+                          if (!ctx.mounted) return;
+                        }
+                      }
                       DailyRecord build(DateTime d, String id) => DailyRecord(
                             id: id,
                             date: formatDateIso(d),
@@ -9339,7 +9557,7 @@ class _DailyTabState extends State<DailyTab> {
                         final replace = await showDialog<bool>(
                           context: ctx,
                           builder: (dctx) => AlertDialog(
-                            backgroundColor: const Color(0xFF1E293B),
+                            backgroundColor: kcSurf,
                             title: const Text('متسجل قبل كده'),
                             content: Text(
                                 '${appName(clash.employeeName)} متسجل له «${clash.type}» في اليوم ده.\nتعدّل السجل القديم بالبيانات الجديدة؟'),
@@ -9402,40 +9620,40 @@ class _DailyTabState extends State<DailyTab> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Column(
+        title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
             Text('A2R Team • اليومية'),
             Text('الإصدار $kAppVersion',
-                style: TextStyle(fontSize: 11, color: Colors.white54)),
+                style: TextStyle(fontSize: 11, color: kcT54)),
           ],
         ),
         actions: [
           if (widget.onUndo != null)
             IconButton(
               tooltip: 'تراجع عن آخر تعديل',
-              icon: const Icon(Icons.undo_rounded, color: Colors.amber),
+              icon: Icon(Icons.undo_rounded, color: kcAmber),
               onPressed: widget.onUndo,
             ),
           if (widget.onShowToday != null)
             IconButton(
               tooltip: 'مين إجازة النهارده',
-              icon: const Icon(Icons.event_busy_rounded,
-                  color: Color(0xFF38BDF8)),
+              icon: Icon(Icons.event_busy_rounded,
+                  color: kcInfo),
               onPressed: widget.onShowToday,
             ),
           IconButton(
             tooltip: 'ابعت ملخص اليوم واتساب',
-            icon: const Icon(Icons.share_rounded, color: Color(0xFF22C55E)),
+            icon: Icon(Icons.share_rounded, color: kcPri),
             onPressed: () => _copyDailyWhatsApp(dayRecords),
           ),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _openAddDialog(),
-        backgroundColor: const Color(0xFF22C55E),
-        foregroundColor: Colors.black,
+        backgroundColor: kcPri,
+        foregroundColor: kcOnPri,
         icon: const Icon(Icons.add_rounded),
         label: const Text('تسجيل حالة',
             style: TextStyle(fontWeight: FontWeight.bold)),
@@ -9446,11 +9664,11 @@ class _DailyTabState extends State<DailyTab> {
             margin: const EdgeInsets.fromLTRB(16, 12, 16, 8),
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [Color(0xFF1E293B), Color(0xFF0F172A)],
+              gradient: LinearGradient(
+                colors: [kcSurf, kcBg],
               ),
               borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: Colors.white12),
+              border: Border.all(color: kcT12),
             ),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -9460,8 +9678,8 @@ class _DailyTabState extends State<DailyTab> {
                   children: [
                     Text(
                       weekdayName(selectedDate),
-                      style: const TextStyle(
-                          color: Color(0xFF22C55E),
+                      style: TextStyle(
+                          color: kcPri,
                           fontWeight: FontWeight.bold),
                     ),
                     Text(
@@ -9502,15 +9720,15 @@ class _DailyTabState extends State<DailyTab> {
                 final present = members.length;
                 final isOk = present >= req;
                 final bg = isOff
-                    ? const Color(0xFF38BDF8).withOpacity(0.15)
+                    ? kcInfo.withOpacity(0.15)
                     : isOk
-                        ? const Color(0xFF22C55E).withOpacity(0.15)
-                        : Colors.redAccent.withOpacity(0.18);
+                        ? kcOk.withOpacity(0.15)
+                        : kcRed.withOpacity(0.18);
                 final fg = isOff
-                    ? const Color(0xFF38BDF8)
+                    ? kcInfo
                     : isOk
-                        ? const Color(0xFF22C55E)
-                        : Colors.redAccent;
+                        ? kcOk
+                        : kcRed;
                 return InkWell(
                   borderRadius: BorderRadius.circular(12),
                   onTap: () => _openUnitRosterSheet(unit, req, isOff, members),
@@ -9559,14 +9777,14 @@ class _DailyTabState extends State<DailyTab> {
               margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: const Color(0xFF38BDF8).withOpacity(0.15),
+                color: kcInfo.withOpacity(0.15),
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color(0xFF38BDF8)),
+                border: Border.all(color: kcInfo),
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.info_outline,
-                      color: Color(0xFF38BDF8), size: 18),
+                  Icon(Icons.info_outline,
+                      color: kcInfo, size: 18),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
@@ -9595,15 +9813,15 @@ class _DailyTabState extends State<DailyTab> {
                 margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: Colors.redAccent.withOpacity(0.12),
+                  color: kcRed.withOpacity(0.12),
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.redAccent.withOpacity(0.7)),
+                  border: Border.all(color: kcRed.withOpacity(0.7)),
                 ),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Icon(Icons.groups_2_rounded,
-                        color: Colors.redAccent, size: 18),
+                    Icon(Icons.groups_2_rounded,
+                        color: kcRed, size: 18),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
@@ -9620,9 +9838,9 @@ class _DailyTabState extends State<DailyTab> {
               margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: Colors.redAccent.withOpacity(0.15),
+                color: kcRed.withOpacity(0.15),
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.redAccent),
+                border: Border.all(color: kcRed),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -9631,8 +9849,8 @@ class _DailyTabState extends State<DailyTab> {
                           padding: const EdgeInsets.only(bottom: 4),
                           child: Row(
                             children: [
-                              const Icon(Icons.warning_amber_rounded,
-                                  color: Colors.redAccent, size: 18),
+                              Icon(Icons.warning_amber_rounded,
+                                  color: kcRed, size: 18),
                               const SizedBox(width: 6),
                               Expanded(
                                   child: Text(c,
@@ -9651,7 +9869,7 @@ class _DailyTabState extends State<DailyTab> {
                       // v17: أول ٣ عناصر = لوحة الوحدات، الجواكر، الأيام الجاية
                       if (i0 == 0) {
                         return Card(
-                          color: const Color(0xFF1E293B),
+                          color: kcSurf,
                           margin: const EdgeInsets.only(bottom: 10),
                           shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(16)),
@@ -9666,8 +9884,8 @@ class _DailyTabState extends State<DailyTab> {
                                 },
                                     trailing: TextButton.icon(
                                       onPressed: _shareTodayStatus,
-                                      icon: const Icon(Icons.share_rounded,
-                                          size: 16, color: Color(0xFF22C55E)),
+                                      icon: Icon(Icons.share_rounded,
+                                          size: 16, color: kcPri),
                                       label: const Text('حالة النهارده واتساب',
                                           style: TextStyle(fontSize: 11)),
                                     )),
@@ -9683,7 +9901,7 @@ class _DailyTabState extends State<DailyTab> {
                           return const SizedBox.shrink();
                         }
                         return Card(
-                          color: const Color(0xFF1E293B),
+                          color: kcSurf,
                           margin: const EdgeInsets.only(bottom: 10),
                           shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(16)),
@@ -9704,7 +9922,7 @@ class _DailyTabState extends State<DailyTab> {
                       }
                       if (i0 == 2) {
                         return Card(
-                          color: const Color(0xFF1E293B),
+                          color: kcSurf,
                           margin: const EdgeInsets.only(bottom: 10),
                           shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(16)),
@@ -9725,12 +9943,12 @@ class _DailyTabState extends State<DailyTab> {
                       }
                       if (i0 == 3) {
                         if (dayRecords.isNotEmpty) return const SizedBox.shrink();
-                        return const Padding(
+                        return Padding(
                           padding: EdgeInsets.symmetric(vertical: 24),
                           child: Center(
                             child: Text(
                               'لا توجد إجازات أو حالات مسجلة في هذا اليوم',
-                              style: TextStyle(color: Colors.white54),
+                              style: TextStyle(color: kcT54),
                             ),
                           ),
                         );
@@ -9738,7 +9956,7 @@ class _DailyTabState extends State<DailyTab> {
                       final i = i0 - 4;
                       final r = dayRecords[i];
                       return Card(
-                        color: const Color(0xFF1E293B),
+                        color: kcSurf,
                         margin: const EdgeInsets.only(bottom: 10),
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(16)),
@@ -9755,11 +9973,11 @@ class _DailyTabState extends State<DailyTab> {
                                 .where((x) => x.id == r.employeeId);
                             if (e.isNotEmpty) quickRecord(e.first); // v17
                           },
-                          leading: const Icon(Icons.edit_note_rounded,
-                              color: Colors.white38),
+                          leading: Icon(Icons.edit_note_rounded,
+                              color: kcT38),
                           trailing: IconButton(
-                            icon: const Icon(Icons.delete_outline,
-                                color: Colors.redAccent),
+                            icon: Icon(Icons.delete_outline,
+                                color: kcRed),
                             onPressed: () => _confirmDeleteRecord(r),
                           ),
                         ),
@@ -9854,7 +10072,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
     final pick = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: const Text('تحديث ذكي', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
         content: Text('فيه ${marks.length} خانة انت معدّلها بإيدك في الأسبوع ده.\n'
             'التحديث بيعيد التوزيع من الإجازات والتكليف والقواعد.'),
@@ -9882,7 +10100,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: const Text('إعادة توليد الأسبوع',
             style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
         content: const Text(
@@ -10012,7 +10230,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
   Future<void> _showWeekShareOptions() async {
     final choice = await showModalBottomSheet<String>(
       context: context,
-      backgroundColor: const Color(0xFF1E293B),
+      backgroundColor: kcSurf,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
@@ -10027,15 +10245,15 @@ class _WeeklyTabState extends State<WeeklyTab> {
                       TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
             ),
             ListTile(
-              leading: const Icon(Icons.table_chart_rounded,
-                  color: Color(0xFF22C55E)),
+              leading: Icon(Icons.table_chart_rounded,
+                  color: kcPri),
               title: const Text('الجداول الأسبوعية'),
               subtitle: const Text('جدول الجواكر أو خط سير المشرف'),
               onTap: () => Navigator.pop(c, 'tables'),
             ),
             ListTile(
-              leading: const Icon(Icons.event_busy_rounded,
-                  color: Color(0xFF22C55E)),
+              leading: Icon(Icons.event_busy_rounded,
+                  color: kcPri),
               title: const Text('إجازات الأسبوع - بالتغطية'),
               subtitle:
                   const Text('مع اسم من يغطّي كل إجازة - تُرسل للجواكر'),
@@ -10043,7 +10261,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
             ),
             ListTile(
               leading:
-                  const Icon(Icons.groups_rounded, color: Color(0xFF22C55E)),
+                  Icon(Icons.groups_rounded, color: kcPri),
               title: const Text('إجازات الأسبوع - من غير التغطية'),
               subtitle:
                   const Text('الأسماء والإجازات فقط - تُرسل للفريق كله'),
@@ -10179,7 +10397,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
     final go = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: const Text('فيه مشاكل في الأسبوع — تصدّر برضو؟',
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
         content: SizedBox(
@@ -10232,7 +10450,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text('من أول ${arabicMonths[today.month - 1]} لحد النهارده',
-              style: const TextStyle(fontSize: 11, color: Colors.white54)),
+              style: TextStyle(fontSize: 11, color: kcT54)),
           const SizedBox(height: 6),
           for (final e in list)
             Padding(
@@ -10250,8 +10468,8 @@ class _WeeklyTabState extends State<WeeklyTab> {
                       child: LinearProgressIndicator(
                         value: mx == 0 ? 0 : e.value / mx,
                         minHeight: 8,
-                        backgroundColor: Colors.white12,
-                        color: Colors.amber,
+                        backgroundColor: kcT12,
+                        color: kcAmber,
                       ),
                     ),
                   ),
@@ -10416,7 +10634,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setD) => AlertDialog(
-          backgroundColor: const Color(0xFF1E293B),
+          backgroundColor: kcSurf,
           title: Text(
             'خط سير المشرف - ${weekdayName(dt)}',
             style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
@@ -10445,8 +10663,8 @@ class _WeeklyTabState extends State<WeeklyTab> {
                         label: Text(u, style: const TextStyle(fontSize: 12)),
                         selected: selected,
                         selectedColor: u == 'إجازة'
-                            ? Colors.redAccent
-                            : const Color(0xFF38BDF8),
+                            ? kcRed
+                            : kcInfo,
                         onSelected: (_) => setD(() => ctrl.text = u),
                       );
                     }).toList(),
@@ -10488,7 +10706,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setD) => AlertDialog(
-          backgroundColor: const Color(0xFF1E293B),
+          backgroundColor: kcSurf,
           title: Text(
             '$jokerName (${weekdayName(weekStart.add(Duration(days: dayIndex)))})',
             style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
@@ -10519,7 +10737,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
                     value: isCoverage,
                     contentPadding: EdgeInsets.zero,
                     dense: true,
-                    activeColor: Colors.amber,
+                    activeColor: kcAmber,
                     title: const Text('إضافة كلمة (تغطية)',
                         style: TextStyle(fontSize: 13)),
                     onChanged: (v) {
@@ -10533,12 +10751,12 @@ class _WeeklyTabState extends State<WeeklyTab> {
                       });
                     },
                   ),
-                  const Divider(color: Colors.white12),
-                  const Padding(
+                  Divider(color: kcT12),
+                  Padding(
                     padding: EdgeInsets.only(bottom: 8),
                     child: Text(
                       'اختر سريعاً من الوحدات:',
-                      style: TextStyle(fontSize: 12, color: Colors.white70),
+                      style: TextStyle(fontSize: 12, color: kcT70),
                     ),
                   ),
                   Wrap(
@@ -10553,8 +10771,8 @@ class _WeeklyTabState extends State<WeeklyTab> {
                         label: Text(u, style: const TextStyle(fontSize: 12)),
                         selected: selected,
                         selectedColor: isLeaveBtn
-                            ? Colors.redAccent
-                            : const Color(0xFF22C55E),
+                            ? kcRed
+                            : kcPri,
                         onSelected: (_) {
                           setD(() {
                             if (isLeaveBtn) {
@@ -10660,7 +10878,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
         actions: [
           IconButton(
             tooltip: 'مشاركة عبر واتساب',
-            icon: const Icon(Icons.share_rounded, color: Color(0xFF22C55E)),
+            icon: Icon(Icons.share_rounded, color: kcPri),
             onPressed: _showWeekShareOptions,
           ),
         ],
@@ -10671,9 +10889,9 @@ class _WeeklyTabState extends State<WeeklyTab> {
           Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: const Color(0xFF1E293B),
+              color: kcSurf,
               borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: Colors.white12),
+              border: Border.all(color: kcT12),
             ),
             child: Column(
               children: [
@@ -10773,7 +10991,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
             Builder(builder: (_) {
               final issues = _weekIssues(data);
               final ok = issues.isEmpty;
-              final c = ok ? const Color(0xFF22C55E) : Colors.amber;
+              final c = ok ? kcOk : kcAmber;
               return Container(
                 margin: const EdgeInsets.only(bottom: 12),
                 padding: const EdgeInsets.all(10),
@@ -10792,13 +11010,13 @@ class _WeeklyTabState extends State<WeeklyTab> {
             }),
             if (widget.jokerNames.isNotEmpty)
               Card(
-                color: const Color(0xFF1E293B),
+                color: kcSurf,
                 margin: const EdgeInsets.only(bottom: 12),
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(16)),
                 child: ExpansionTile(
-                  leading: const Icon(Icons.bar_chart_rounded,
-                      color: Colors.amber),
+                  leading: Icon(Icons.bar_chart_rounded,
+                      color: kcAmber),
                   title: const Text('عدّاد التغطية (الشهر ده)',
                       style: TextStyle(fontWeight: FontWeight.bold)),
                   children: [Builder(builder: (_) => _coverageCounter())],
@@ -10808,7 +11026,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
               final dt = weekStart.add(Duration(days: d));
               final dayMap = data['$d'] ?? {};
               return Card(
-                color: const Color(0xFF1E293B),
+                color: kcSurf,
                 margin: const EdgeInsets.only(bottom: 12),
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(16)),
@@ -10831,8 +11049,8 @@ class _WeeklyTabState extends State<WeeklyTab> {
                           color: isLeave
                               ? Colors.red.withOpacity(0.2)
                               : isCov
-                                  ? Colors.amber.withOpacity(0.2)
-                                  : const Color(0xFF22C55E).withOpacity(0.15),
+                                  ? kcAmber.withOpacity(0.2)
+                                  : kcOk.withOpacity(0.15),
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
@@ -10840,10 +11058,10 @@ class _WeeklyTabState extends State<WeeklyTab> {
                           style: TextStyle(
                             fontWeight: FontWeight.bold,
                             color: isLeave
-                                ? Colors.redAccent
+                                ? kcRed
                                 : isCov
-                                    ? Colors.amber
-                                    : const Color(0xFF22C55E),
+                                    ? kcAmber
+                                    : kcOk,
                           ),
                         ),
                       ),
@@ -10859,9 +11077,9 @@ class _WeeklyTabState extends State<WeeklyTab> {
                 margin: const EdgeInsets.only(bottom: 12),
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: Colors.amber.withOpacity(0.14),
+                  color: kcAmber.withOpacity(0.14),
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.amber),
+                  border: Border.all(color: kcAmber),
                 ),
                 child: const Text(kNoSupRuleMsg, style: TextStyle(fontSize: 12)),
               ),
@@ -10870,9 +11088,9 @@ class _WeeklyTabState extends State<WeeklyTab> {
                 margin: const EdgeInsets.only(bottom: 12),
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: Colors.amber.withOpacity(0.14),
+                  color: kcAmber.withOpacity(0.14),
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.amber),
+                  border: Border.all(color: kcAmber),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -10881,8 +11099,8 @@ class _WeeklyTabState extends State<WeeklyTab> {
                             padding: const EdgeInsets.only(bottom: 4),
                             child: Row(
                               children: [
-                                const Icon(Icons.warning_amber_rounded,
-                                    color: Colors.amber, size: 18),
+                                Icon(Icons.warning_amber_rounded,
+                                    color: kcAmber, size: 18),
                                 const SizedBox(width: 6),
                                 Expanded(
                                     child: Text(w,
@@ -10919,7 +11137,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
               final isAbis = m.unit.isNotEmpty &&
                   normalizeAr(m.unit) == normalizeAr(currentRules.supHomeUnit);
               return Card(
-                color: const Color(0xFF1E293B),
+                color: kcSurf,
                 margin: const EdgeInsets.only(bottom: 8),
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(14)),
@@ -10935,8 +11153,8 @@ class _WeeklyTabState extends State<WeeklyTab> {
                         const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                     decoration: BoxDecoration(
                       color: isAbis
-                          ? const Color(0xFF22C55E).withOpacity(0.18)
-                          : const Color(0xFF38BDF8).withOpacity(0.18),
+                          ? kcPri.withOpacity(0.18)
+                          : kcInfo.withOpacity(0.18),
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
@@ -10944,8 +11162,8 @@ class _WeeklyTabState extends State<WeeklyTab> {
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
                         color: isAbis
-                            ? const Color(0xFF22C55E)
-                            : const Color(0xFF38BDF8),
+                            ? kcPri
+                            : kcInfo,
                       ),
                     ),
                   ),
@@ -11026,7 +11244,7 @@ class _MonthlyTabState extends State<MonthlyTab> {
 
     showModalBottomSheet(
       context: context,
-      backgroundColor: const Color(0xFF1E293B),
+      backgroundColor: kcSurf,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
@@ -11042,49 +11260,49 @@ class _MonthlyTabState extends State<MonthlyTab> {
             ),
             Text(
               '${emp.unit} • من ${formatDateIso(fromDate)} إلى ${formatDateIso(toDate)}',
-              style: const TextStyle(fontSize: 12, color: Colors.white60),
+              style: TextStyle(fontSize: 12, color: kcT60),
             ),
             const SizedBox(height: 10),
             Container(
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: const Color(0xFF0F172A),
+                color: kcBg,
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.white12),
+                border: Border.all(color: kcT12),
               ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceAround,
                 children: [
                   Column(
                     children: [
-                      const Text('رصيد الاعتيادي المتبقي',
+                      Text('رصيد الاعتيادي المتبقي',
                           style:
-                              TextStyle(fontSize: 11, color: Colors.white60)),
+                              TextStyle(fontSize: 11, color: kcT60)),
                       Text(
                         '$remAnnual / ${annualBalanceFor(emp, yr)}',
                         style: TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.bold,
                           color: remAnnual <= 0
-                              ? Colors.redAccent
-                              : const Color(0xFF22C55E),
+                              ? kcRed
+                              : kcOk,
                         ),
                       ),
                     ],
                   ),
                   Column(
                     children: [
-                      const Text('رصيد العارضة المتبقي',
+                      Text('رصيد العارضة المتبقي',
                           style:
-                              TextStyle(fontSize: 11, color: Colors.white60)),
+                              TextStyle(fontSize: 11, color: kcT60)),
                       Text(
                         '$remCasual / ${casualBalanceFor(emp, yr)}',
                         style: TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.bold,
                           color: remCasual <= 0
-                              ? Colors.redAccent
-                              : const Color(0xFF38BDF8),
+                              ? kcRed
+                              : kcInfo,
                         ),
                       ),
                     ],
@@ -11092,14 +11310,14 @@ class _MonthlyTabState extends State<MonthlyTab> {
                 ],
               ),
             ),
-            const Divider(height: 20, color: Colors.white12),
+            Divider(height: 20, color: kcT12),
             if (empRecs.isEmpty)
-              const Padding(
+              Padding(
                 padding: EdgeInsets.symmetric(vertical: 20),
                 child: Center(
                   child: Text(
                       'سجل نظيف — لا توجد إجازات أو تأخيرات في هذه الفترة',
-                      style: TextStyle(color: Color(0xFF22C55E))),
+                      style: TextStyle(color: kcPri)),
                 ),
               )
             else
@@ -11108,7 +11326,7 @@ class _MonthlyTabState extends State<MonthlyTab> {
                   shrinkWrap: true,
                   itemCount: empRecs.length,
                   separatorBuilder: (_, __) =>
-                      const Divider(height: 1, color: Colors.white10),
+                      Divider(height: 1, color: kcT10),
                   itemBuilder: (_, i) {
                     final r = empRecs[i];
                     final dt = DateTime.tryParse(r.date);
@@ -11130,7 +11348,7 @@ class _MonthlyTabState extends State<MonthlyTab> {
                         decoration: BoxDecoration(
                           color: r.type == 'غياب' || r.type == 'جزاء إداري'
                               ? Colors.red.withOpacity(0.2)
-                              : const Color(0xFF38BDF8).withOpacity(0.2),
+                              : kcInfo.withOpacity(0.2),
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(r.type,
@@ -11199,7 +11417,7 @@ class _MonthlyTabState extends State<MonthlyTab> {
     return showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: Text(
           'ملخص الفترة ${formatDateIso(fromDate)} ← ${formatDateIso(toDate)}',
           style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
@@ -11212,13 +11430,13 @@ class _MonthlyTabState extends State<MonthlyTab> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Row(children: [
-                  stat('اعتيادي', count('اعتيادي'), const Color(0xFF22C55E)),
-                  stat('عارضة', count('عارضة'), const Color(0xFF38BDF8)),
-                  stat('غياب', count('غياب'), Colors.redAccent),
+                  stat('اعتيادي', count('اعتيادي'), kcPri),
+                  stat('عارضة', count('عارضة'), kcInfo),
+                  stat('غياب', count('غياب'), kcRed),
                 ]),
                 Row(children: [
-                  stat('مرضي', count('مرضي'), Colors.amber),
-                  stat('جزاء إداري', penalties.length, Colors.deepOrangeAccent),
+                  stat('مرضي', count('مرضي'), kcAmber),
+                  stat('جزاء إداري', penalties.length, kcDeepOrange),
                 ]),
                 if (penalties.isNotEmpty) ...[
                   const SizedBox(height: 8),
@@ -11229,8 +11447,8 @@ class _MonthlyTabState extends State<MonthlyTab> {
                         style: TextStyle(
                             fontSize: 12,
                             color: r.penaltyReason.isEmpty
-                                ? Colors.amber
-                                : Colors.white70),
+                                ? kcAmber
+                                : kcT70),
                       )),
                 ],
                 if (topAbs.isNotEmpty) ...[
@@ -11244,8 +11462,8 @@ class _MonthlyTabState extends State<MonthlyTab> {
                 const Text('تغطيات كل جوكر:',
                     style: TextStyle(fontWeight: FontWeight.bold)),
                 if (coverList.isEmpty)
-                  const Text('مفيش تغطيات متسجلة في الفترة دي',
-                      style: TextStyle(fontSize: 12, color: Colors.white60))
+                  Text('مفيش تغطيات متسجلة في الفترة دي',
+                      style: TextStyle(fontSize: 12, color: kcT60))
                 else
                   ...coverList.map((e) => Text('• ${e.key}: ${e.value}',
                       style: const TextStyle(fontSize: 12))),
@@ -11257,20 +11475,20 @@ class _MonthlyTabState extends State<MonthlyTab> {
                       if (outside > 0) '• $outside من برّه التيم',
                       if (manual > 0) '• $manual من التيم ليهم أيام يدوي',
                     ].join('\n'),
-                    style: const TextStyle(fontSize: 12, color: Colors.white70),
+                    style: TextStyle(fontSize: 12, color: kcT70),
                   ),
                 ],
                 if (orphan > 0) ...[
                   const SizedBox(height: 8),
                   Text(
                     'تنبيه: فيه $orphan سجل لأفراد اتمسحوا من التيم قبل الفترة دي — مش هيظهروا في الشيت.',
-                    style: const TextStyle(fontSize: 12, color: Colors.amber),
+                    style: TextStyle(fontSize: 12, color: kcAmber),
                   ),
                 ],
                 const SizedBox(height: 8),
-                const Text(
+                Text(
                   'الشيت بيتملي حسب «قواعد ManPower» (الافتراضي: اعتيادي، عارضة، غياب، مرضي، والجزاء الإداري وسببه).',
-                  style: TextStyle(fontSize: 11, color: Colors.white60),
+                  style: TextStyle(fontSize: 11, color: kcT60),
                 ),
               ],
             ),
@@ -11438,7 +11656,7 @@ class _MonthlyTabState extends State<MonthlyTab> {
                 prefixIcon: const Icon(Icons.search_rounded),
                 isDense: true,
                 filled: true,
-                fillColor: const Color(0xFF1E293B),
+                fillColor: kcSurf,
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(14),
                   borderSide: BorderSide.none,
@@ -11458,7 +11676,7 @@ class _MonthlyTabState extends State<MonthlyTab> {
                   child: ChoiceChip(
                     label: Text(u, style: const TextStyle(fontSize: 12)),
                     selected: active,
-                    selectedColor: const Color(0xFF22C55E),
+                    selectedColor: kcPri,
                     onSelected: (_) => setState(() => selectedUnitFilter = u),
                   ),
                 );
@@ -11485,7 +11703,7 @@ class _MonthlyTabState extends State<MonthlyTab> {
                 final remC = casualBalanceFor(emp, yr) -
                     usedLeaveInYear(emp, widget.records, 'عارضة', yr);
                 return Card(
-                  color: const Color(0xFF1E293B),
+                  color: kcSurf,
                   margin: const EdgeInsets.only(bottom: 8),
                   child: ListTile(
                     onTap: () => _openEmployeeDetails(emp, empRecs),
@@ -11563,14 +11781,14 @@ class _TeamTabState extends State<TeamTab> {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: const Text('لصق جماعي للتيم'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text(
+            Text(
               'الصق كل موظف في سطر بصيغة:\nالاسم - الوحدة - الوظيفة\n(أو انسخ من إكسل مباشرة)',
-              style: TextStyle(fontSize: 12, color: Colors.white70),
+              style: TextStyle(fontSize: 12, color: kcT70),
             ),
             const SizedBox(height: 10),
             TextField(
@@ -11636,7 +11854,7 @@ class _TeamTabState extends State<TeamTab> {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: const Text('تأكيد مسح الفرد',
             style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
         content: Text(
@@ -11694,7 +11912,7 @@ class _TeamTabState extends State<TeamTab> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setD) => AlertDialog(
-          backgroundColor: const Color(0xFF1E293B),
+          backgroundColor: kcSurf,
           title: Text(emp == null ? 'إضافة فرد جديد' : 'تعديل بيانات'),
           content: SizedBox(
             width: double.maxFinite,
@@ -11734,7 +11952,7 @@ class _TeamTabState extends State<TeamTab> {
                       return ChoiceChip(
                         label: Text(u, style: const TextStyle(fontSize: 11)),
                         selected: selected,
-                        selectedColor: const Color(0xFF22C55E),
+                        selectedColor: kcPri,
                         onSelected: (_) => setD(() => unitCtrl.text = u),
                       );
                     }).toList(),
@@ -11755,11 +11973,11 @@ class _TeamTabState extends State<TeamTab> {
                     }),
                   ),
                   if (role == kRoleTempJoker)
-                    const Padding(
+                    Padding(
                       padding: EdgeInsets.only(top: 6),
                       child: Text(
                           'جوكر مؤقت: بيظهر في جدول الجواكر وشيت التشغيل بس، ومبيدخلش شيت الجواكر للشركة.',
-                          style: TextStyle(fontSize: 11, color: Colors.amber)),
+                          style: TextStyle(fontSize: 11, color: kcAmber)),
                     ),
                   const SizedBox(height: 10),
                   Row(
@@ -11796,9 +12014,9 @@ class _TeamTabState extends State<TeamTab> {
                     controlAffinity: ListTileControlAffinity.leading,
                     title: Text('طبّق نفس الرصيد على كل الموظفين ($yr)',
                         style: const TextStyle(fontSize: 12)),
-                    subtitle: const Text(
+                    subtitle: Text(
                         'اللي ليهم رصيد خاص (الأقدم) بيفضل رصيدهم زي ما هو',
-                        style: TextStyle(fontSize: 10, color: Colors.white54)),
+                        style: TextStyle(fontSize: 10, color: kcT54)),
                     onChanged: (v) => setD(() => applyAll = v ?? false),
                   ),
                   const SizedBox(height: 4),
@@ -11907,7 +12125,7 @@ class _TeamTabState extends State<TeamTab> {
     Widget buildCard(Employee e, int displayIndex, bool allowDrag) {
       return Card(
         key: ValueKey(e.id),
-        color: const Color(0xFF1E293B),
+        color: kcSurf,
         margin: const EdgeInsets.only(bottom: 8),
         child: ListTile(
           leading: Row(
@@ -11916,18 +12134,18 @@ class _TeamTabState extends State<TeamTab> {
               if (allowDrag)
                 ReorderableDragStartListener(
                   index: displayIndex,
-                  child: const Padding(
+                  child: Padding(
                     padding: EdgeInsets.only(left: 8),
                     child: Icon(Icons.drag_handle_rounded,
-                        color: Colors.white54),
+                        color: kcT54),
                   ),
                 ),
               CircleAvatar(
                 backgroundColor: isJokerRole(e.role)
-                    ? Colors.amber.withOpacity(0.2)
+                    ? kcAmber.withOpacity(0.2)
                     : e.role == 'مشرف'
-                        ? const Color(0xFF38BDF8).withOpacity(0.2)
-                        : const Color(0xFF22C55E).withOpacity(0.2),
+                        ? kcInfo.withOpacity(0.2)
+                        : kcPri.withOpacity(0.2),
                 child: Text(
                   '${displayIndex + 1}',
                   style: const TextStyle(fontWeight: FontWeight.bold),
@@ -11947,7 +12165,7 @@ class _TeamTabState extends State<TeamTab> {
               '${e.unit} • ${e.role}${e.showInJokerTable ? ' • جدول الجواكر' : ''}${low ? ' • ⚠️ رصيد قليل' : ''}\n'
               'رصيد $yr${own ? ' (خاص)' : ''}: اعتيادي ${annualBalanceFor(e, yr) - ua}/${annualBalanceFor(e, yr)} (استخدم $ua) • عارضة ${casualBalanceFor(e, yr) - uc}/${casualBalanceFor(e, yr)} (استخدم $uc)',
               style: TextStyle(
-                  fontSize: 12, color: low ? Colors.redAccent : null),
+                  fontSize: 12, color: low ? kcRed : null),
             );
           }),
           isThreeLine: true,
@@ -11960,13 +12178,13 @@ class _TeamTabState extends State<TeamTab> {
             children: [
               IconButton(
                 tooltip: 'كشف الموظف',
-                icon: const Icon(Icons.receipt_long_rounded,
-                    color: Color(0xFF38BDF8)),
+                icon: Icon(Icons.receipt_long_rounded,
+                    color: kcInfo),
                 onPressed: () =>
                     showEmployeeStatement(context, e, widget.records),
               ),
               IconButton(
-                icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                icon: Icon(Icons.delete_outline, color: kcRed),
                 onPressed: () => _confirmDeleteEmployee(e),
               ),
             ],
@@ -11982,8 +12200,8 @@ class _TeamTabState extends State<TeamTab> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text('إدارة التيم (${widget.employees.length})'),
-            const Text('الإصدار $kAppVersion',
-                style: TextStyle(fontSize: 11, color: Colors.white54)),
+            Text('الإصدار $kAppVersion',
+                style: TextStyle(fontSize: 11, color: kcT54)),
           ],
         ),
         actions: [
@@ -12056,8 +12274,8 @@ class _TeamTabState extends State<TeamTab> {
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _openEditEmployee(context),
-        backgroundColor: const Color(0xFF22C55E),
-        foregroundColor: Colors.black,
+        backgroundColor: kcPri,
+        foregroundColor: kcOnPri,
         icon: const Icon(Icons.person_add_rounded),
         label: const Text('إضافة فرد'),
       ),
@@ -12068,14 +12286,14 @@ class _TeamTabState extends State<TeamTab> {
               margin: const EdgeInsets.fromLTRB(16, 10, 16, 0),
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: Colors.redAccent.withOpacity(0.15),
+                color: kcRed.withOpacity(0.15),
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.redAccent),
+                border: Border.all(color: kcRed),
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.warning_amber_rounded,
-                      color: Colors.redAccent, size: 20),
+                  Icon(Icons.warning_amber_rounded,
+                      color: kcRed, size: 20),
                   const SizedBox(width: 8),
                   const Expanded(
                     child: Text(
@@ -12091,17 +12309,17 @@ class _TeamTabState extends State<TeamTab> {
               ),
             )
           else
-            const Padding(
+            Padding(
               padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
               child: Row(
                 children: [
                   Icon(Icons.verified_rounded,
-                      color: Color(0xFF22C55E), size: 16),
+                      color: kcPri, size: 16),
                   SizedBox(width: 6),
                   Expanded(
                     child: Text(
                       'نسخة احتياطية تلقائية كل يوم في فولدر A2R Team/Backups (آخر ١٤ يوم)',
-                      style: TextStyle(fontSize: 11, color: Colors.white60),
+                      style: TextStyle(fontSize: 11, color: kcT60),
                     ),
                   ),
                 ],
@@ -12116,7 +12334,7 @@ class _TeamTabState extends State<TeamTab> {
                 prefixIcon: const Icon(Icons.search_rounded),
                 isDense: true,
                 filled: true,
-                fillColor: const Color(0xFF1E293B),
+                fillColor: kcSurf,
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(14),
                   borderSide: BorderSide.none,
@@ -12136,7 +12354,7 @@ class _TeamTabState extends State<TeamTab> {
                   child: ChoiceChip(
                     label: Text(u, style: const TextStyle(fontSize: 12)),
                     selected: active,
-                    selectedColor: const Color(0xFF22C55E),
+                    selectedColor: kcPri,
                     onSelected: (_) => setState(() => selectedUnitFilter = u),
                   ),
                 );
@@ -12149,9 +12367,9 @@ class _TeamTabState extends State<TeamTab> {
               margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
-                color: const Color(0xFF38BDF8).withOpacity(0.12),
+                color: kcInfo.withOpacity(0.12),
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color(0xFF38BDF8)),
+                border: Border.all(color: kcInfo),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -12249,7 +12467,7 @@ Future<void> showEmployeeStatement(
   await showModalBottomSheet(
     context: context,
     isScrollControlled: true,
-    backgroundColor: const Color(0xFF1E293B),
+    backgroundColor: kcSurf,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
@@ -12455,7 +12673,7 @@ class _YearBalancesScreenState extends State<YearBalancesScreen> {
       final ans = await showDialog<String>(
         context: context,
         builder: (ctx) => AlertDialog(
-          backgroundColor: const Color(0xFF1E293B),
+          backgroundColor: kcSurf,
           title: const Text('في أرصدة خاصة'),
           content: Text(
               '$seniors موظف ليهم رصيد خاص في $year (للأقدم مثلاً). نسيبهم زي ما هم؟'),
@@ -12489,7 +12707,7 @@ class _YearBalancesScreenState extends State<YearBalancesScreen> {
     final res = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: Text('رصيد ${appName(e.name)} في $year',
             style: const TextStyle(fontSize: 16)),
         content: Column(
@@ -12572,8 +12790,8 @@ class _YearBalancesScreenState extends State<YearBalancesScreen> {
         actions: [
           IconButton(
             tooltip: 'تقرير Excel للأرصدة',
-            icon: const Icon(Icons.table_view_rounded,
-                color: Color(0xFF22C55E)),
+            icon: Icon(Icons.table_view_rounded,
+                color: kcPri),
             onPressed: _exportReport,
           ),
         ],
@@ -12587,7 +12805,7 @@ class _YearBalancesScreenState extends State<YearBalancesScreen> {
                 .map((y) => ChoiceChip(
                       label: Text('$y'),
                       selected: y == year,
-                      selectedColor: const Color(0xFF22C55E),
+                      selectedColor: kcPri,
                       onSelected: (_) => setState(() {
                         year = y;
                         _loadDefaults();
@@ -12596,13 +12814,13 @@ class _YearBalancesScreenState extends State<YearBalancesScreen> {
                 .toList(),
           ),
           const SizedBox(height: 8),
-          const Text(
+          Text(
             'الرصيد بيبدأ من جديد كل ١ يناير. اللي استخدمه الموظف بيتحسب من إجازات السنة دي بس.',
-            style: TextStyle(fontSize: 12, color: Colors.white60),
+            style: TextStyle(fontSize: 12, color: kcT60),
           ),
           const SizedBox(height: 12),
           Card(
-            color: const Color(0xFF1E293B),
+            color: kcSurf,
             child: Padding(
               padding: const EdgeInsets.all(12),
               child: Column(
@@ -12644,7 +12862,7 @@ class _YearBalancesScreenState extends State<YearBalancesScreen> {
           ),
           const SizedBox(height: 8),
           Text('الموظفين (${people.length}) — اضغط على أي حد تديله رصيد خاص (للأقدم)',
-              style: const TextStyle(fontSize: 12, color: Colors.white60)),
+              style: TextStyle(fontSize: 12, color: kcT60)),
           const SizedBox(height: 6),
           if (people.isEmpty)
             const Padding(
@@ -12659,7 +12877,7 @@ class _YearBalancesScreenState extends State<YearBalancesScreen> {
             final own = e.yearBalances.containsKey('$year');
             final low = lowBalance(e, widget.records, year);
             return Card(
-              color: const Color(0xFF1E293B),
+              color: kcSurf,
               margin: const EdgeInsets.only(bottom: 6),
               child: ListTile(
                 dense: true,
@@ -12684,11 +12902,11 @@ class _YearBalancesScreenState extends State<YearBalancesScreen> {
                 subtitle: Text(
                   'اعتيادي: فاضل ${ba - ua} من $ba • عارضة: فاضل ${bc - uc} من $bc',
                   style: TextStyle(
-                      fontSize: 12, color: low ? Colors.redAccent : null),
+                      fontSize: 12, color: low ? kcRed : null),
                 ),
                 trailing: low
-                    ? const Icon(Icons.warning_amber_rounded,
-                        color: Colors.redAccent, size: 20)
+                    ? Icon(Icons.warning_amber_rounded,
+                        color: kcRed, size: 20)
                     : null,
               ),
             );
@@ -12732,10 +12950,10 @@ const Map<int, String> kWeekdayAr = {
 };
 
 Color ruleTargetColor(String t) => t == kTypeJoker
-    ? const Color(0xFFF59E0B)
+    ? kcAmber2
     : t == kTypeSup
-        ? const Color(0xFFA78BFA)
-        : const Color(0xFF38BDF8);
+        ? kcViolet
+        : kcInfo;
 
 /// v9: قايمة بتتعدل في مكانها في كل القواعد: كل صف = اختيار تقدر تغيّره (وحدة/اسم)،
 /// ↑↓ للترتيب، ✕ للمسح، وتحت اختيار «＋ ضيف…» بيزوّد صف جديد.
@@ -12777,21 +12995,21 @@ Widget editableList({
 
   final newItem = askNewUnit == null
       ? const <DropdownMenuItem<String>>[]
-      : const [
+      : [
           DropdownMenuItem(
               value: _kNewUnitSentinel,
               child: Text('＋ وحدة جديدة…',
-                  style: TextStyle(fontSize: 13, color: Color(0xFF38BDF8)))),
+                  style: TextStyle(fontSize: 13, color: kcInfo))),
         ];
   return Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      Text(label, style: const TextStyle(fontSize: 12, color: Colors.white70)),
+      Text(label, style: TextStyle(fontSize: 12, color: kcT70)),
       const SizedBox(height: 4),
       if (list.isEmpty)
-        const Padding(
+        Padding(
           padding: EdgeInsets.symmetric(vertical: 4),
-          child: Text('— فارغة —', style: TextStyle(fontSize: 12, color: Colors.white38)),
+          child: Text('— فارغة —', style: TextStyle(fontSize: 12, color: kcT38)),
         ),
       ...List.generate(list.length, (i) {
         // اختيارات الصف: قيمته + اللي لسه مش في القايمة
@@ -12803,13 +13021,13 @@ Widget editableList({
           margin: const EdgeInsets.only(bottom: 6),
           padding: const EdgeInsetsDirectional.fromSTEB(8, 6, 2, 6),
           decoration: BoxDecoration(
-            color: const Color(0xFF0F172A),
+            color: kcBg,
             borderRadius: BorderRadius.circular(10),
           ),
           child: Row(
             children: [
               Text('${i + 1}.',
-                  style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white54)),
+                  style: TextStyle(fontWeight: FontWeight.bold, color: kcT54)),
               const SizedBox(width: 8),
               Expanded(
                 child: DropdownButtonFormField<String>(
@@ -12850,7 +13068,7 @@ Widget editableList({
               IconButton(
                 tooltip: 'شيل',
                 visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.close_rounded, size: 18, color: Colors.redAccent),
+                icon: Icon(Icons.close_rounded, size: 18, color: kcRed),
                 onPressed: () => set(() => list.removeAt(i)),
               ),
             ],
@@ -12863,10 +13081,10 @@ Widget editableList({
           initialValue: null,
           isExpanded: true,
           decoration: deco(),
-          hint: const Row(children: [
-            Icon(Icons.add_rounded, size: 18, color: Color(0xFF38BDF8)),
+          hint: Row(children: [
+            Icon(Icons.add_rounded, size: 18, color: kcInfo),
             SizedBox(width: 4),
-            Text('ضيف…', style: TextStyle(fontSize: 13, color: Color(0xFF38BDF8))),
+            Text('ضيف…', style: TextStyle(fontSize: 13, color: kcInfo)),
           ]),
           items: [
             ...remaining.map((o) =>
@@ -12929,7 +13147,7 @@ class _RulesScreenState extends State<RulesScreen> {
     final res = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: Text(title),
         content: TextField(
           controller: ctrl,
@@ -12970,7 +13188,7 @@ class _RulesScreenState extends State<RulesScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: const Text('مسح القاعدة'),
         content: Text('$what\n\nالقاعدة دي هتتمسح خالص ومش هتأثر على التوزيع. '
             'تقدر تضيفها تاني من «إنشاء جديد».'),
@@ -12979,7 +13197,7 @@ class _RulesScreenState extends State<RulesScreen> {
               onPressed: () => Navigator.pop(ctx, false),
               child: const Text('لا')),
           FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+              style: FilledButton.styleFrom(backgroundColor: kcRed),
               onPressed: () => Navigator.pop(ctx, true),
               child: const Text('امسحها')),
         ],
@@ -13026,7 +13244,7 @@ class _RulesScreenState extends State<RulesScreen> {
           Widget? leading,
           List<Widget> children = const []}) =>
       Card(
-        color: const Color(0xFF1E293B),
+        color: kcSurf,
         margin: const EdgeInsets.only(bottom: 12),
         shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
@@ -13043,33 +13261,33 @@ class _RulesScreenState extends State<RulesScreen> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(title,
-                        style: const TextStyle(
+                        style: TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.bold,
-                            color: Color(0xFF22C55E))),
+                            color: kcPri)),
                   ),
                   if (onDelete != null)
                     IconButton(
                       tooltip: 'مسح القاعدة',
                       visualDensity: VisualDensity.compact,
-                      icon: const Icon(Icons.delete_outline_rounded,
-                          size: 20, color: Colors.redAccent),
+                      icon: Icon(Icons.delete_outline_rounded,
+                          size: 20, color: kcRed),
                       onPressed: onDelete,
                     ),
                 ],
               ),
               if (!complete)
-                const Padding(
+                Padding(
                   padding: EdgeInsets.only(top: 4),
                   child: Text('غير مكتملة — أكملها (لا تعمل حتى تكتمل)',
-                      style: TextStyle(fontSize: 11, color: Colors.redAccent)),
+                      style: TextStyle(fontSize: 11, color: kcRed)),
                 ),
               if (hint.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: 4, bottom: 8),
                   child: Text(hint,
                       style:
-                          const TextStyle(fontSize: 11, color: Colors.white60)),
+                          TextStyle(fontSize: 11, color: kcT60)),
                 ),
               if (children.isNotEmpty) const SizedBox(height: 6),
               ...children,
@@ -13118,10 +13336,10 @@ class _RulesScreenState extends State<RulesScreen> {
             labelText: label, border: const OutlineInputBorder(), isDense: true),
         items: [
           ...opts.map((u) => DropdownMenuItem(value: u, child: Text(u))),
-          const DropdownMenuItem(
+          DropdownMenuItem(
               value: _newUnitItem,
               child: Text('＋ وحدة جديدة…',
-                  style: TextStyle(color: Color(0xFF38BDF8)))),
+                  style: TextStyle(color: kcInfo))),
         ],
         onChanged: (v) async {
           if (v == null) return;
@@ -13195,10 +13413,10 @@ class _RulesScreenState extends State<RulesScreen> {
         ...opts.map((u) => DropdownMenuItem(
             value: u, child: Text(u, style: const TextStyle(fontSize: 13)))),
         if (units)
-          const DropdownMenuItem(
+          DropdownMenuItem(
               value: _newUnitItem,
               child: Text('＋ وحدة جديدة…',
-                  style: TextStyle(fontSize: 13, color: Color(0xFF38BDF8)))),
+                  style: TextStyle(fontSize: 13, color: kcInfo))),
       ],
       onChanged: (v) async {
         if (v == null) return;
@@ -13218,14 +13436,14 @@ class _RulesScreenState extends State<RulesScreen> {
 
   Widget _miniLabel(String t) => Padding(
         padding: const EdgeInsets.only(top: 6, bottom: 4),
-        child: Text(t, style: const TextStyle(fontSize: 12, color: Colors.white70)),
+        child: Text(t, style: TextStyle(fontSize: 12, color: kcT70)),
       );
 
   Widget _rowBox(List<Widget> children) => Container(
         margin: const EdgeInsets.only(bottom: 6),
         padding: const EdgeInsets.fromLTRB(6, 6, 2, 6),
         decoration: BoxDecoration(
-          color: const Color(0xFF0F172A),
+          color: kcBg,
           borderRadius: BorderRadius.circular(10),
         ),
         child: Row(children: children),
@@ -13234,7 +13452,7 @@ class _RulesScreenState extends State<RulesScreen> {
   Widget _xButton(VoidCallback onTap) => IconButton(
         tooltip: 'شيل',
         visualDensity: VisualDensity.compact,
-        icon: const Icon(Icons.close_rounded, size: 18, color: Colors.redAccent),
+        icon: Icon(Icons.close_rounded, size: 18, color: kcRed),
         onPressed: onTap,
       );
 
@@ -13289,17 +13507,17 @@ class _RulesScreenState extends State<RulesScreen> {
     final children = <Widget>[
       _person('الجوكر', c.person, (v) => c.person = v, options: jokers),
       if (dup.isNotEmpty)
-        const Padding(
+        Padding(
           padding: EdgeInsets.only(bottom: 8),
           child: Text('الجوكر ده ليه كارت تاني — الأول بس هو اللي بيشتغل. ادمجهم في كارت واحد.',
-              style: TextStyle(fontSize: 11, color: Colors.redAccent)),
+              style: TextStyle(fontSize: 11, color: kcRed)),
         ),
       _miniLabel('وحداته الأساسية (واحدة أو أكتر — اليوم اختياري):'),
       if (c.units.isEmpty)
-        const Padding(
+        Padding(
           padding: EdgeInsets.only(bottom: 4),
           child: Text('— ملوش وحدة ثابتة —',
-              style: TextStyle(fontSize: 12, color: Colors.white38)),
+              style: TextStyle(fontSize: 12, color: kcT38)),
         ),
       for (var i = 0; i < c.units.length; i++)
         _rowBox([
@@ -13349,11 +13567,11 @@ class _RulesScreenState extends State<RulesScreen> {
         });
       }),
       if (c.units.length > 1 || (c.units.length == 1 && !fixedOne)) ...[
-        const Padding(
+        Padding(
           padding: EdgeInsets.only(bottom: 2),
           child: Text(
               'أكتر من وحدة أو بيوم: بيتوزع عليهم طول الأسبوع (واللي ليها يوم بيروحها اليوم ده)، وباقي الأيام مكانه.',
-              style: TextStyle(fontSize: 11, color: Colors.white54)),
+              style: TextStyle(fontSize: 11, color: kcT54)),
         ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
@@ -13374,16 +13592,16 @@ class _RulesScreenState extends State<RulesScreen> {
       ],
       _miniLabel('وحدات الاحتياطي (بيروحها بدل جوكرها أو لما تبقى ناقصة):'),
       if (c.backups.isEmpty)
-        const Padding(
+        Padding(
           padding: EdgeInsets.only(bottom: 4),
-          child: Text('— مفيش —', style: TextStyle(fontSize: 12, color: Colors.white38)),
+          child: Text('— مفيش —', style: TextStyle(fontSize: 12, color: kcT38)),
         ),
       for (var i = 0; i < c.backups.length; i++)
         Container(
           margin: const EdgeInsets.only(bottom: 6),
           padding: const EdgeInsets.fromLTRB(6, 6, 2, 6),
           decoration: BoxDecoration(
-            color: const Color(0xFF0F172A),
+            color: kcBg,
             borderRadius: BorderRadius.circular(10),
           ),
           child: Column(children: [
@@ -13432,10 +13650,10 @@ class _RulesScreenState extends State<RulesScreen> {
       final list = _awayBackupsOf(mu).where((e) => !sameShort(e.key.person, c.person)).toList();
       children.add(_miniLabel('لو غاب عن $mu ياخد مكانه بالترتيب:'));
       if (list.isEmpty) {
-        children.add(const Padding(
+        children.add(Padding(
           padding: EdgeInsets.only(bottom: 4),
           child: Text('— مفيش حد حاططها احتياطي (ضيفها احتياطي في كارت جوكر تاني) —',
-              style: TextStyle(fontSize: 11, color: Colors.white38)),
+              style: TextStyle(fontSize: 11, color: kcT38)),
         ));
       }
       for (var j = 0; j < list.length; j++) {
@@ -13450,7 +13668,7 @@ class _RulesScreenState extends State<RulesScreen> {
             });
         children.add(_rowBox([
           Text('${j + 1}.',
-              style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white54)),
+              style: TextStyle(fontWeight: FontWeight.bold, color: kcT54)),
           const SizedBox(width: 8),
           Expanded(child: Text(list[j].key.person, style: const TextStyle(fontSize: 13))),
           IconButton(
@@ -13504,7 +13722,7 @@ class _RulesScreenState extends State<RulesScreen> {
                   fontSize: 15, fontWeight: FontWeight.bold, color: ruleTargetColor(target))),
           const SizedBox(width: 8),
           Expanded(
-              child: Text(sub, style: const TextStyle(fontSize: 11, color: Colors.white54))),
+              child: Text(sub, style: TextStyle(fontSize: 11, color: kcT54))),
         ]),
       );
 
@@ -13620,7 +13838,7 @@ class _RulesScreenState extends State<RulesScreen> {
           _ordered('الجواكر في الشيت (بالترتيب):', r.companyJokers, _companyOpts,
               max: appSettings.companyJokerCount),
           Text('ما سيظهر في الشيت حاليًا: ${sheet4.join('، ')}',
-              style: const TextStyle(fontSize: 12, color: Color(0xFF22C55E))),
+              style: TextStyle(fontSize: 12, color: kcPri)),
         ];
       case kBAjami:
         return [
@@ -13695,8 +13913,8 @@ class _RulesScreenState extends State<RulesScreen> {
         final units = _unitOpts();
         return [
           if (units.isEmpty)
-            const Text('ضيف وحدات الأول (من «الوحدات» تحت أو من التيم).',
-                style: TextStyle(fontSize: 12, color: Colors.white54)),
+            Text('ضيف وحدات الأول (من «الوحدات» تحت أو من التيم).',
+                style: TextStyle(fontSize: 12, color: kcT54)),
           ...units.map((u) {
             final n = r.headcount[u] ?? 0;
             final single = r.singleUnits.any((x) => normalizeAr(x) == normalizeAr(u));
@@ -13704,7 +13922,7 @@ class _RulesScreenState extends State<RulesScreen> {
               margin: const EdgeInsets.only(bottom: 4),
               padding: const EdgeInsets.symmetric(horizontal: 8),
               decoration: BoxDecoration(
-                color: const Color(0xFF0F172A),
+                color: kcBg,
                 borderRadius: BorderRadius.circular(10),
               ),
               child: Row(children: [
@@ -13775,7 +13993,7 @@ class _RulesScreenState extends State<RulesScreen> {
     final target = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: const Text('قاعدة جديدة — اختار النوع'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -13800,7 +14018,7 @@ class _RulesScreenState extends State<RulesScreen> {
                             : t == kTypeSup
                                 ? 'بتأثر على شيت المشرف'
                                 : 'تنبيهات وعدد الوحدات للتيم كله',
-                        style: const TextStyle(fontSize: 11, color: Colors.white60)),
+                        style: TextStyle(fontSize: 11, color: kcT60)),
                   ]),
                 ),
               ),
@@ -13822,7 +14040,7 @@ class _RulesScreenState extends State<RulesScreen> {
     final pick = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: Row(children: [
           _badge(target),
           const SizedBox(width: 8),
@@ -13836,7 +14054,7 @@ class _RulesScreenState extends State<RulesScreen> {
               if (target == kTypeJoker)
                 ListTile(
                   dense: true,
-                  leading: const Icon(Icons.person_pin_circle_rounded, color: Color(0xFFF59E0B)),
+                  leading: Icon(Icons.person_pin_circle_rounded, color: kcAmber2),
                   title: const Text('الجوكر ووحداته',
                       style: TextStyle(fontWeight: FontWeight.bold)),
                   subtitle: const Text('كارت لكل جوكر: وحداته الأساسية + وحدات الاحتياطي',
@@ -13849,10 +14067,10 @@ class _RulesScreenState extends State<RulesScreen> {
                     onTap: () => Navigator.pop(ctx, 'b:$k'),
                   )),
               if (target == kTypeJoker && customs.any((e) => e.key != kRuleJokerCard))
-                const Padding(
+                Padding(
                   padding: EdgeInsets.only(top: 8, right: 16, left: 16),
                   child: Text('حالات خاصة:',
-                      style: TextStyle(fontSize: 11, color: Colors.white54)),
+                      style: TextStyle(fontSize: 11, color: kcT54)),
                 ),
               ...customs.where((e) => e.key != kRuleJokerCard).map((e) => ListTile(
                     dense: true,
@@ -13915,16 +14133,16 @@ class _RulesScreenState extends State<RulesScreen> {
       );
 
   /// v8: الوحدات والمحافظة بقت في مكان واحد (الإعدادات ← الوحدات) — كانت متكررة هنا.
-  Widget _unitsCard() => const Card(
-        color: Color(0xFF1E293B),
+  Widget _unitsCard() => Card(
+        color: kcSurf,
         margin: EdgeInsets.only(bottom: 12),
         child: ListTile(
           dense: true,
-          leading: Icon(Icons.apartment_rounded, color: Colors.white54),
+          leading: Icon(Icons.apartment_rounded, color: kcT54),
           title: Text('الوحدات والمحافظة', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
           subtitle: Text(
               'بقوا في مكان واحد: الإعدادات ← الوحدات (إضافة، ترتيب، تغيير الاسم، الاسم في ManPower، المحافظة).',
-              style: TextStyle(fontSize: 11, color: Colors.white60)),
+              style: TextStyle(fontSize: 11, color: kcT60)),
         ),
       );
 
@@ -13939,11 +14157,11 @@ class _RulesScreenState extends State<RulesScreen> {
 
     final remaining = units.where((u) => !c.units.any((x) => normalizeAr(x) == normalizeAr(u))).toList();
     return [
-      const Text('الوحدات اللي بيروحها كل أسبوع (واليوم اختياري):',
-          style: TextStyle(fontSize: 12, color: Colors.white70)),
+      Text('الوحدات اللي بيروحها كل أسبوع (واليوم اختياري):',
+          style: TextStyle(fontSize: 12, color: kcT70)),
       const SizedBox(height: 4),
       if (c.units.isEmpty)
-        const Text('لسه مفيش وحدات', style: TextStyle(fontSize: 12, color: Colors.white38)),
+        Text('لسه مفيش وحدات', style: TextStyle(fontSize: 12, color: kcT38)),
       for (var i = 0; i < c.units.length; i++)
         Padding(
           padding: const EdgeInsets.only(bottom: 6),
@@ -13992,9 +14210,9 @@ class _RulesScreenState extends State<RulesScreen> {
             .toList(),
       ),
       const SizedBox(height: 4),
-      const Text(
+      Text(
           'من غير أيام: بيتوزع على الوحدات دي طول الأسبوع. ولو وحدة منهم ناقصها حد (إجازة أو تكليف) بيروحها تغطية الأول. لو هو إجازة أو متكلف مش بيتحرك.',
-          style: TextStyle(fontSize: 11, color: Colors.white54)),
+          style: TextStyle(fontSize: 11, color: kcT54)),
     ];
   }
 
@@ -14043,7 +14261,7 @@ class _RulesScreenState extends State<RulesScreen> {
         }
 
         return AlertDialog(
-          backgroundColor: const Color(0xFF1E293B),
+          backgroundColor: kcSurf,
           title: Text(existing == null
               ? 'قاعدة جديدة — $target'
               : 'تعديل القاعدة — $target'),
@@ -14103,7 +14321,7 @@ class _RulesScreenState extends State<RulesScreen> {
                                     : c.type == kRuleNotTogether
                                         ? 'تحذير لو الاتنين اتسجلوا إجازة نفس اليوم.'
                                         : 'تحذير لو الاتنين في نفس الوحدة نفس اليوم.',
-                        style: const TextStyle(fontSize: 11, color: Colors.white54)),
+                        style: TextStyle(fontSize: 11, color: kcT54)),
                   ],
                   const SizedBox(height: 10),
                   if (c.type == kRuleGroup) ...[
@@ -14256,72 +14474,72 @@ class _RulesScreenState extends State<RulesScreen> {
                     style: TextStyle(
                         fontSize: 12,
                         color: c.isComplete
-                            ? const Color(0xFF22C55E)
-                            : Colors.white54),
+                            ? kcOk
+                            : kcT54),
                   ),
                   if (c.type == kRuleLink)
-                    const Padding(
+                    Padding(
                       padding: EdgeInsets.only(top: 6),
                       child: Text(
                           'مثل الجوكر المرتبط بموظف أساسي: إذا كان الثاني في إجازة أو مُكلَّفًا أو انتقل من مكانه، '
                           'ينتقل الأول (إن كان جوكر ومتاحًا) إلى وحدته للتغطية. وأي سجل في اليومية له الأولوية.',
-                          style: TextStyle(fontSize: 11, color: Colors.white54)),
+                          style: TextStyle(fontSize: 11, color: kcT54)),
                     ),
                   if (c.type == kRuleDayOff)
-                    const Padding(
+                    Padding(
                       padding: EdgeInsets.only(top: 6),
                       child: Text(
                           'في اليوم المحدد لا يُوزَّع ويصبح «احتياطي». للقواعد الأساسية والسجلات (إجازة أو تكليف أو تغطية مسجلة) الأولوية.',
-                          style: TextStyle(fontSize: 11, color: Colors.white54)),
+                          style: TextStyle(fontSize: 11, color: kcT54)),
                     ),
                   if (c.type == kRulePinUnit)
-                    const Padding(
+                    Padding(
                       padding: EdgeInsets.only(top: 6),
                       child: Text(
                           'يبقى في الوحدة المحددة كل أيام الأسبوع ما دام في مكانه الأساسي. للقواعد الأساسية والسجلات الأولوية.',
-                          style: TextStyle(fontSize: 11, color: Colors.white54)),
+                          style: TextStyle(fontSize: 11, color: kcT54)),
                     ),
                   if (c.type == kRuleMaxCover)
-                    const Padding(
+                    Padding(
                       padding: EdgeInsets.only(top: 6),
                       child: Text(
                           'يُحتسب عدد أيام التغطية من بداية الأسبوع (السبت). بعد بلوغ الحد يعود إلى مكانه الأساسي في باقي الأسبوع. التغطية المسجلة في اليومية لا تُلغى.',
-                          style: TextStyle(fontSize: 11, color: Colors.white54)),
+                          style: TextStyle(fontSize: 11, color: kcT54)),
                     ),
                   if (c.type == kRuleLeaveCap)
-                    const Padding(
+                    Padding(
                       padding: EdgeInsets.only(top: 6),
                       child: Text(
                           'تنبيه فقط: إذا سُجّلت في اليوم الواحد إجازات لوحدة أكثر من الحد يظهر تحذير. اترك الوحدة فارغة ليشمل كل الوحدات.',
-                          style: TextStyle(fontSize: 11, color: Colors.white54)),
+                          style: TextStyle(fontSize: 11, color: kcT54)),
                     ),
                   if (c.type == kRuleMaxCoverAll)
-                    const Padding(
+                    Padding(
                       padding: EdgeInsets.only(top: 6),
                       child: Text(
                           'تسري على كل الجواكر الذين ليس لهم «حد أقصى للتغطية» خاص. بعد بلوغ الحد يعود الجوكر إلى مكانه الأساسي في باقي الأسبوع.',
-                          style: TextStyle(fontSize: 11, color: Colors.white54)),
+                          style: TextStyle(fontSize: 11, color: kcT54)),
                     ),
                   if (c.type == kRuleLinkAny)
-                    const Padding(
+                    Padding(
                       padding: EdgeInsets.only(top: 6),
                       child: Text(
                           'إذا كان الثاني في إجازة (ولم يُسجَّل من يغطيه) ينتقل الأول إلى وحدته في اليومية. لا تُغيّر القاعدة شيت الجواكر، وأي سجل في اليومية له الأولوية.',
-                          style: TextStyle(fontSize: 11, color: Colors.white54)),
+                          style: TextStyle(fontSize: 11, color: kcT54)),
                     ),
                   if (c.type == kRuleApart)
-                    const Padding(
+                    Padding(
                       padding: EdgeInsets.only(top: 6),
                       child: Text(
                           'تنبيه فقط: إذا وُزّع اثنان أو أكثر منهم في الوحدة نفسها في اليوم نفسه يظهر تحذير ويتلوّن اليوم بالأحمر.',
-                          style: TextStyle(fontSize: 11, color: Colors.white54)),
+                          style: TextStyle(fontSize: 11, color: kcT54)),
                     ),
                   if (c.type == kRuleNotTogether)
-                    const Padding(
+                    Padding(
                       padding: EdgeInsets.only(top: 6),
                       child: Text(
                           'تنبيه فقط: إذا سُجّلت إجازة لأكثر من واحد منهم في اليوم نفسه يظهر تحذير، ولا يمنع ذلك التسجيل.',
-                          style: TextStyle(fontSize: 11, color: Colors.white54)),
+                          style: TextStyle(fontSize: 11, color: kcT54)),
                     ),
                 ],
               ),
@@ -14356,7 +14574,7 @@ class _RulesScreenState extends State<RulesScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: const Text('توجد تعديلات غير محفوظة'),
         content: const Text('هل تريد الخروج دون حفظ؟'),
         actions: [
@@ -14393,7 +14611,7 @@ class _RulesScreenState extends State<RulesScreen> {
                 final ok = await showDialog<bool>(
                   context: context,
                   builder: (ctx) => AlertDialog(
-                    backgroundColor: const Color(0xFF1E293B),
+                    backgroundColor: kcSurf,
                     title: const Text('التراجع عن التعديلات'),
                     content: const Text(
                         'سيعود كل ما غيّرته في هذه الشاشة إلى آخر نسخة محفوظة. هل أنت متأكد؟'),
@@ -14420,8 +14638,8 @@ class _RulesScreenState extends State<RulesScreen> {
         ),
         floatingActionButton: dirty
             ? FloatingActionButton.extended(
-                backgroundColor: const Color(0xFF22C55E),
-                foregroundColor: Colors.black,
+                backgroundColor: kcPri,
+                foregroundColor: kcOnPri,
                 onPressed: () async {
                   await widget.onSave(r);
                   dirty = false;
@@ -14464,9 +14682,9 @@ class _RulesScreenState extends State<RulesScreen> {
                 padding: const EdgeInsets.all(12),
                 margin: const EdgeInsets.only(bottom: 12),
                 decoration: BoxDecoration(
-                  color: Colors.redAccent.withOpacity(0.12),
+                  color: kcRed.withOpacity(0.12),
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.redAccent),
+                  border: Border.all(color: kcRed),
                 ),
                 child: Text(
                   'أسماء في القواعد غير موجودة في الفريق (لن تعمل القواعد الخاصة بها): '
@@ -14480,9 +14698,9 @@ class _RulesScreenState extends State<RulesScreen> {
                 padding: const EdgeInsets.all(12),
                 margin: const EdgeInsets.only(bottom: 12),
                 decoration: BoxDecoration(
-                  color: Colors.amber.withOpacity(0.12),
+                  color: kcAmber.withOpacity(0.12),
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.amber),
+                  border: Border.all(color: kcAmber),
                 ),
                 child: const Text(
                   'مفيش قواعد خالص. اضغط «إنشاء جديد» واختار النوع '
@@ -14492,12 +14710,12 @@ class _RulesScreenState extends State<RulesScreen> {
                 ),
               )
             else
-              const Padding(
+              Padding(
                 padding: EdgeInsets.only(bottom: 10),
                 child: Text(
                   'يسري التغيير على الأسابيع التي تُنشأ لاحقًا (أو عند الضغط على «تحديث ذكي»)، '
                   'ولا يؤثر على الأسابيع المحفوظة ولا على التعديلات اليدوية.',
-                  style: TextStyle(fontSize: 11, color: Colors.white60),
+                  style: TextStyle(fontSize: 11, color: kcT60),
                 ),
               ),
             FilledButton.icon(
@@ -14573,10 +14791,10 @@ class _RulesScreenState extends State<RulesScreen> {
               out.addAll(extraCards);
               if (otherB.isNotEmpty || others.isNotEmpty) {
                 if (g == kTypeJoker) {
-                  out.add(const Padding(
+                  out.add(Padding(
                     padding: EdgeInsets.only(bottom: 6),
                     child: Text('حالات خاصة:',
-                        style: TextStyle(fontSize: 12, color: Colors.white54)),
+                        style: TextStyle(fontSize: 12, color: kcT54)),
                   ));
                 }
                 out.addAll(otherB.map((b) => KeyedSubtree(
@@ -14668,14 +14886,14 @@ class _Sec extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Card(
-        color: const Color(0xFF1E293B),
+        color: kcSurf,
         margin: const EdgeInsets.fromLTRB(12, 6, 12, 6),
         child: ExpansionTile(
-          leading: Icon(icon, color: const Color(0xFF22C55E)),
+          leading: Icon(icon, color: kcPri),
           title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
           subtitle: sub == null
               ? null
-              : Text(sub!, style: const TextStyle(fontSize: 11, color: Colors.white54)),
+              : Text(sub!, style: TextStyle(fontSize: 11, color: kcT54)),
           childrenPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
           children: children,
         ),
@@ -14708,7 +14926,7 @@ Future<Map<String, int>?> editColsDialog(BuildContext context, String title,
       final dup = m.values.toSet().length != m.length;
       final clash = m.values.any(reserved.contains);
       return AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: Text(title, style: const TextStyle(fontSize: 15)),
         content: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -14734,11 +14952,11 @@ Future<Map<String, int>?> editColsDialog(BuildContext context, String title,
                 ]),
               ),
             if (dup)
-              const Text('في عمودين في نفس المكان', style: TextStyle(color: Colors.redAccent, fontSize: 12)),
+              Text('في عمودين في نفس المكان', style: TextStyle(color: kcRed, fontSize: 12)),
             if (clash)
-              const Text('العمود ده بتاع الأعداد (من «قواعد ManPower»)',
-                  style: TextStyle(color: Colors.redAccent, fontSize: 12)),
-            const Text(kSheetNote, style: TextStyle(fontSize: 11, color: Colors.amberAccent)),
+              Text('العمود ده بتاع الأعداد (من «قواعد ManPower»)',
+                  style: TextStyle(color: kcRed, fontSize: 12)),
+            Text(kSheetNote, style: TextStyle(fontSize: 11, color: kcAmberA)),
           ]),
         ),
         actions: [
@@ -14760,9 +14978,9 @@ Future<Map<String, int>?> editColsDialog(BuildContext context, String title,
 /// سطر معلومة بس (v8: مفيش حاجة مقفولة — ده للعرض زي رقم الإصدار).
 Widget fixedTile(String title, String value) => ListTile(
       dense: true,
-      leading: const Icon(Icons.info_outline_rounded, size: 18, color: Colors.white38),
+      leading: Icon(Icons.info_outline_rounded, size: 18, color: kcT38),
       title: Text(title, style: const TextStyle(fontSize: 13)),
-      subtitle: Text(value, style: const TextStyle(fontSize: 11, color: Colors.white54)),
+      subtitle: Text(value, style: TextStyle(fontSize: 11, color: kcT54)),
     );
 
 Future<String?> pickOption(BuildContext context, String title,
@@ -14770,7 +14988,7 @@ Future<String?> pickOption(BuildContext context, String title,
   return showDialog<String>(
     context: context,
     builder: (ctx) => SimpleDialog(
-      backgroundColor: const Color(0xFF1E293B),
+      backgroundColor: kcSurf,
       title: Text(title, style: const TextStyle(fontSize: 15)),
       children: options.entries
           .map((e) => SimpleDialogOption(
@@ -14781,7 +14999,7 @@ Future<String?> pickOption(BuildContext context, String title,
                           ? Icons.radio_button_checked_rounded
                           : Icons.radio_button_off_rounded,
                       size: 18,
-                      color: const Color(0xFF22C55E)),
+                      color: kcPri),
                   const SizedBox(width: 8),
                   Expanded(child: Text(e.value)),
                 ]),
@@ -14797,7 +15015,7 @@ Future<String?> askTextDialog(BuildContext context, String title,
   final res = await showDialog<String>(
     context: context,
     builder: (ctx) => AlertDialog(
-      backgroundColor: const Color(0xFF1E293B),
+      backgroundColor: kcSurf,
       title: Text(title, style: const TextStyle(fontSize: 15)),
       content: TextField(
         controller: ctrl,
@@ -14840,7 +15058,7 @@ class NumTile extends StatelessWidget {
         title: Text(title, style: const TextStyle(fontSize: 13)),
         subtitle: sub == null
             ? null
-            : Text(sub!, style: const TextStyle(fontSize: 11, color: Colors.white54)),
+            : Text(sub!, style: TextStyle(fontSize: 11, color: kcT54)),
         trailing: Row(mainAxisSize: MainAxisSize.min, children: [
           IconButton(
               visualDensity: VisualDensity.compact,
@@ -14909,7 +15127,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         dense: true,
         title: Text(title, style: const TextStyle(fontSize: 13)),
         subtitle: Text(sub == null ? kNameModes[value]! : '${kNameModes[value]!} • $sub',
-            style: const TextStyle(fontSize: 11, color: Colors.white54)),
+            style: TextStyle(fontSize: 11, color: kcT54)),
         trailing: const Icon(Icons.chevron_left_rounded),
         onTap: () async {
           final v = await pickOption(context, title, kNameModes, value);
@@ -14927,7 +15145,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         dense: true,
         title: Text(title, style: const TextStyle(fontSize: 13)),
         subtitle: Text('$value\n$kSheetNote',
-            style: const TextStyle(fontSize: 11, color: Colors.white54)),
+            style: TextStyle(fontSize: 11, color: kcT54)),
         isThreeLine: true,
         trailing: const Icon(Icons.chevron_left_rounded),
         onTap: onTap,
@@ -14945,7 +15163,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setD) => AlertDialog(
-          backgroundColor: const Color(0xFF1E293B),
+          backgroundColor: kcSurf,
           title: const Text('أيام الشيت', style: TextStyle(fontSize: 15)),
           content: Column(mainAxisSize: MainAxisSize.min, children: [
             for (var d = 0; d < 7; d++)
@@ -14954,12 +15172,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 value: sel.contains(d),
                 title: Text(kSheetDayNames[d]),
                 subtitle: d == 6
-                    ? const Text('الجمعة مفيهاش توزيع — الخانات هتطلع فاضية',
-                        style: TextStyle(fontSize: 11, color: Colors.white54))
+                    ? Text('الجمعة مفيهاش توزيع — الخانات هتطلع فاضية',
+                        style: TextStyle(fontSize: 11, color: kcT54))
                     : null,
                 onChanged: (v) => setD(() => v == true ? sel.add(d) : sel.remove(d)),
               ),
-            const Text(kSheetNote, style: TextStyle(fontSize: 11, color: Colors.amberAccent)),
+            Text(kSheetNote, style: TextStyle(fontSize: 11, color: kcAmberA)),
           ]),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
@@ -14987,7 +15205,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               dense: true,
               title: const Text('تاب الأسبوع بيفتح على', style: TextStyle(fontSize: 13)),
               subtitle: Text(s.weekOpens == 'current' ? 'الأسبوع الحالي' : 'الأسبوع الجاي',
-                  style: const TextStyle(fontSize: 11, color: Colors.white54)),
+                  style: TextStyle(fontSize: 11, color: kcT54)),
               trailing: const Icon(Icons.chevron_left_rounded),
               onTap: () async {
                 final v = await pickOption(context, 'تاب الأسبوع بيفتح على',
@@ -15010,13 +15228,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             fixedTile('الإصدار', kAppVersion),
           ]),
+          _Sec(Icons.palette_rounded, 'المظهر',
+              sub: '${kThemeModes[TeamTheme.mode]} • ${TeamTheme.p.name}',
+              const [ThemePicker()]),
           _Sec(Icons.apartment_rounded, 'الوحدات', sub: '${units.length} وحدة', [
             ListTile(
               dense: true,
               leading: const Icon(Icons.swap_vert_rounded),
               title: const Text('ترتيب وتعديل الوحدات', style: TextStyle(fontSize: 13)),
-              subtitle: const Text('سحب للترتيب، تغيير الاسم، الاسم في ManPower، مسح، إضافة',
-                  style: TextStyle(fontSize: 11, color: Colors.white54)),
+              subtitle: Text('سحب للترتيب، تغيير الاسم، الاسم في ManPower، مسح، إضافة',
+                  style: TextStyle(fontSize: 11, color: kcT54)),
               trailing: const Icon(Icons.chevron_left_rounded),
               onTap: () => _push(UnitsScreen(
                 employees: widget.employees,
@@ -15067,8 +15288,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               value: s.manualDeduct,
               title: const Text('الإجازات اليدوية (من «إضافات الشهر») بتتخصم من رصيد السنة',
                   style: TextStyle(fontSize: 13)),
-              subtitle: const Text('لو قفلتها: بتطلع في ManPower بس ومبتتخصمش من الرصيد',
-                  style: TextStyle(fontSize: 11, color: Colors.white54)),
+              subtitle: Text('لو قفلتها: بتطلع في ManPower بس ومبتتخصمش من الرصيد',
+                  style: TextStyle(fontSize: 11, color: kcT54)),
               onChanged: (v) => _save(() => s.manualDeduct = v),
             ),
           ]),
@@ -15078,8 +15299,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               dense: true,
               leading: const Icon(Icons.settings_rounded),
               title: const Text('فتح إعدادات ManPower', style: TextStyle(fontSize: 13)),
-              subtitle: const Text('الفترة، التذكير، الاسم، المحافظة، الملف، القالب، القواعد، الترتيب، اللي من برّه',
-                  style: TextStyle(fontSize: 11, color: Colors.white54)),
+              subtitle: Text('الفترة، التذكير، الاسم، المحافظة، الملف، القالب، القواعد، الترتيب، اللي من برّه',
+                  style: TextStyle(fontSize: 11, color: kcT54)),
               trailing: const Icon(Icons.chevron_left_rounded),
               onTap: () => _push(ManPowerSettingsScreen(
                   employees: widget.employees, onChanged: widget.onChanged)),
@@ -15227,7 +15448,7 @@ class _UnitsScreenState extends State<UnitsScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: const Text('تغيير اسم الوحدة'),
         content: Text('«$u» ← «$t»\n\nالاسم هيتغير في التيم والسجلات والجداول الأسبوعية '
             'المحفوظة وكل القواعد والإعدادات.'),
@@ -15262,7 +15483,7 @@ class _UnitsScreenState extends State<UnitsScreen> {
       await showDialog<void>(
         context: context,
         builder: (ctx) => AlertDialog(
-          backgroundColor: const Color(0xFF1E293B),
+          backgroundColor: kcSurf,
           title: Text('«$u» مستخدمة'),
           content: Text('مينفعش تتمسح وهي مستخدمة في:\n\n• ${used.join('\n• ')}\n\n'
               'غيّر وحدتهم أو القواعد الأول.'),
@@ -15289,8 +15510,8 @@ class _UnitsScreenState extends State<UnitsScreen> {
       appBar: AppBar(title: const Text('الوحدات')),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _add,
-        backgroundColor: const Color(0xFF22C55E),
-        foregroundColor: Colors.black,
+        backgroundColor: kcPri,
+        foregroundColor: kcOnPri,
         icon: const Icon(Icons.add_rounded),
         label: const Text('وحدة جديدة'),
       ),
@@ -15304,7 +15525,7 @@ class _UnitsScreenState extends State<UnitsScreen> {
               r.gov.isEmpty
                   ? 'فاضية = اللي أغلب التيم فيها (${teamGov(widget.employees).isEmpty ? '—' : teamGov(widget.employees)})'
                   : r.gov,
-              style: const TextStyle(fontSize: 11, color: Colors.white54)),
+              style: TextStyle(fontSize: 11, color: kcT54)),
           trailing: const Icon(Icons.edit_rounded, size: 18),
           onTap: () async {
             final t = await askTextDialog(context, 'المحافظة', initial: r.gov);
@@ -15321,7 +15542,7 @@ class _UnitsScreenState extends State<UnitsScreen> {
               r.settings.mpPrefix.isEmpty
                   ? 'من غير بادئة (اسم الوحدة زي ما هو)'
                   : '«${r.settings.mpPrefix}» + اسم الوحدة (لو مالهاش اسم في ManPower)',
-              style: const TextStyle(fontSize: 11, color: Colors.white54)),
+              style: TextStyle(fontSize: 11, color: kcT54)),
           trailing: const Icon(Icons.edit_rounded, size: 18),
           onTap: () async {
             final t = await askTextDialog(context, 'البادئة في ManPower',
@@ -15331,11 +15552,11 @@ class _UnitsScreenState extends State<UnitsScreen> {
             await _save();
           },
         ),
-        const Padding(
+        Padding(
           padding: EdgeInsets.fromLTRB(16, 0, 16, 6),
           child: Text(
               'اسحب ≡ للترتيب — الترتيب ده للشاشات والقوايم بس، الشيتات ماتتغيرش.',
-              style: TextStyle(fontSize: 11, color: Colors.white54)),
+              style: TextStyle(fontSize: 11, color: kcT54)),
         ),
         Expanded(
           child: ReorderableListView.builder(
@@ -15356,15 +15577,15 @@ class _UnitsScreenState extends State<UnitsScreen> {
                   .length;
               return Card(
                 key: ValueKey('u_$u'),
-                color: const Color(0xFF1E293B),
+                color: kcSurf,
                 margin: const EdgeInsets.only(bottom: 6),
                 child: ListTile(
                   leading: ReorderableDragStartListener(
                       index: i,
-                      child: const Icon(Icons.drag_handle_rounded, color: Colors.white54)),
+                      child: Icon(Icons.drag_handle_rounded, color: kcT54)),
                   title: Text(u, style: const TextStyle(fontWeight: FontWeight.bold)),
                   subtitle: Text('ManPower: ${fullUnitNameForManPower(u)} • $people فرد',
-                      style: const TextStyle(fontSize: 11, color: Colors.white60)),
+                      style: TextStyle(fontSize: 11, color: kcT60)),
                   trailing: PopupMenuButton<String>(
                     onSelected: (v) {
                       if (v == 'rn') _rename(u);
@@ -15431,7 +15652,7 @@ class _ManPowerSettingsScreenState extends State<ManPowerSettingsScreen> {
     m.hideCurrentSnackBar();
     m.showSnackBar(SnackBar(
         content: Text(t),
-        backgroundColor: err ? Colors.redAccent : null,
+        backgroundColor: err ? kcRed : null,
         duration: const Duration(seconds: 4),
         persist: false));
   }
@@ -15443,7 +15664,7 @@ class _ManPowerSettingsScreenState extends State<ManPowerSettingsScreen> {
     final f = await showDialog<File>(
       context: context,
       builder: (ctx) => SimpleDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: const Text('اختار قالب ManPower الجديد'),
         children: files
             .take(40)
@@ -15532,7 +15753,7 @@ class _ManPowerSettingsScreenState extends State<ManPowerSettingsScreen> {
             dense: true,
             title: const Text('الاسم في ManPower', style: TextStyle(fontSize: 13)),
             subtitle: Text(kNameModes[s.nameMp]!,
-                style: const TextStyle(fontSize: 11, color: Colors.white54)),
+                style: TextStyle(fontSize: 11, color: kcT54)),
             trailing: const Icon(Icons.chevron_left_rounded),
             onTap: () async {
               final v = await pickOption(context, 'الاسم في ManPower', kNameModes, s.nameMp);
@@ -15546,7 +15767,7 @@ class _ManPowerSettingsScreenState extends State<ManPowerSettingsScreen> {
                 s.mpGovMode == 'one'
                     ? 'محافظة واحدة للكل (${teamGov(widget.employees)})'
                     : 'محافظة كل موظف',
-                style: const TextStyle(fontSize: 11, color: Colors.white54)),
+                style: TextStyle(fontSize: 11, color: kcT54)),
             trailing: const Icon(Icons.chevron_left_rounded),
             onTap: () async {
               final v = await pickOption(context, 'المحافظة في ManPower',
@@ -15558,7 +15779,7 @@ class _ManPowerSettingsScreenState extends State<ManPowerSettingsScreen> {
             dense: true,
             title: const Text('اسم الملف', style: TextStyle(fontSize: 13)),
             subtitle: Text('${manPowerFileName(pf)}  ({y} = السنة، {m} = الشهر)',
-                style: const TextStyle(fontSize: 11, color: Colors.white54)),
+                style: TextStyle(fontSize: 11, color: kcT54)),
             trailing: const Icon(Icons.edit_rounded, size: 18),
             onTap: () async {
               final t = await askTextDialog(context, 'اسم ملف ManPower',
@@ -15572,7 +15793,7 @@ class _ManPowerSettingsScreenState extends State<ManPowerSettingsScreen> {
             leading: const Icon(Icons.upload_file_rounded),
             title: const Text('تغيير القالب', style: TextStyle(fontSize: 13)),
             subtitle: Text(customTpl ? 'شغال بقالب انت اخترته' : 'شغال بالقالب الأصلي',
-                style: const TextStyle(fontSize: 11, color: Colors.white54)),
+                style: TextStyle(fontSize: 11, color: kcT54)),
             onTap: _replaceTemplate,
           ),
           if (customTpl)
@@ -15586,7 +15807,7 @@ class _ManPowerSettingsScreenState extends State<ManPowerSettingsScreen> {
             dense: true,
             title: const Text('أماكن أعمدة الشيت', style: TextStyle(fontSize: 13)),
             subtitle: Text('${colsLabel(s.mpCols, kDefaultMpCols)}\n$kSheetNote',
-                style: const TextStyle(fontSize: 11, color: Colors.white54)),
+                style: TextStyle(fontSize: 11, color: kcT54)),
             trailing: const Icon(Icons.chevron_left_rounded),
             onTap: () async {
               final m = await editColsDialog(context, 'أعمدة شيت ManPower', s.mpCols, kDefaultMpCols,
@@ -15602,7 +15823,7 @@ class _ManPowerSettingsScreenState extends State<ManPowerSettingsScreen> {
                 subtitle: Text(kMpColumns[s.colFor(t)]!,
                     style: TextStyle(
                         fontSize: 11,
-                        color: s.colFor(t) == 0 ? Colors.white38 : const Color(0xFF22C55E))),
+                        color: s.colFor(t) == 0 ? kcT38 : kcPri)),
                 trailing: const Icon(Icons.chevron_left_rounded),
                 onTap: () async {
                   final v = await pickOption(context, '«$t» يتحسب في',
@@ -15622,7 +15843,7 @@ class _ManPowerSettingsScreenState extends State<ManPowerSettingsScreen> {
             dense: true,
             title: const Text('الفاصل بين أسباب الجزاء', style: TextStyle(fontSize: 13)),
             subtitle: Text('«${s.mpSep}»',
-                style: const TextStyle(fontSize: 11, color: Colors.white54)),
+                style: TextStyle(fontSize: 11, color: kcT54)),
             trailing: const Icon(Icons.edit_rounded, size: 18),
             onTap: () async {
               final t = await askTextDialog(context, 'الفاصل', initial: s.mpSep.trim());
@@ -15668,8 +15889,8 @@ class _ManPowerSettingsScreenState extends State<ManPowerSettingsScreen> {
             dense: true,
             leading: const Icon(Icons.swap_vert_rounded),
             title: const Text('ترتيب شيت ManPower', style: TextStyle(fontSize: 13)),
-            subtitle: const Text('منفصل عن ترتيب التيم — أي حد جديد بيتحط في الآخر',
-                style: TextStyle(fontSize: 11, color: Colors.white54)),
+            subtitle: Text('منفصل عن ترتيب التيم — أي حد جديد بيتحط في الآخر',
+                style: TextStyle(fontSize: 11, color: kcT54)),
             trailing: const Icon(Icons.chevron_left_rounded),
             onTap: () => _push(ManPowerOrderScreen(
                 employees: widget.employees, from: pf, to: pt, onChanged: widget.onChanged)),
@@ -15680,7 +15901,7 @@ class _ManPowerSettingsScreenState extends State<ManPowerSettingsScreen> {
             title: const Text('ناس من برّه التيم', style: TextStyle(fontSize: 13)),
             subtitle: Text(
                 '${currentRules.mp.outsiders.where((o) => o.activeIn(formatDateIso(pf))).length} في الفترة دي — في ManPower بس',
-                style: const TextStyle(fontSize: 11, color: Colors.white54)),
+                style: TextStyle(fontSize: 11, color: kcT54)),
             trailing: const Icon(Icons.chevron_left_rounded),
             onTap: () => _push(ManPowerExtrasScreen(
                 employees: widget.employees,
@@ -15752,11 +15973,11 @@ class _ManPowerOrderScreenState extends State<ManPowerOrderScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('ترتيب شيت ManPower')),
       body: Column(children: [
-        const Padding(
+        Padding(
           padding: EdgeInsets.fromLTRB(16, 10, 16, 6),
           child: Text(
               'اسحب ≡ للترتيب. الترتيب ده لشيت ManPower بس — التيم والشيتات التانية والتوزيع مش بيتأثروا.',
-              style: TextStyle(fontSize: 11, color: Colors.white54)),
+              style: TextStyle(fontSize: 11, color: kcT54)),
         ),
         Expanded(
           child: ReorderableListView.builder(
@@ -15785,19 +16006,19 @@ class _ManPowerOrderScreenState extends State<ManPowerOrderScreen> {
                       : '';
               return Card(
                 key: ValueKey('mp_${x.id}'),
-                color: const Color(0xFF1E293B),
+                color: kcSurf,
                 margin: const EdgeInsets.only(bottom: 6),
                 child: ListTile(
                   dense: true,
                   leading: ReorderableDragStartListener(
                       index: i,
-                      child: const Icon(Icons.drag_handle_rounded, color: Colors.white54)),
+                      child: Icon(Icons.drag_handle_rounded, color: kcT54)),
                   title: Text('${i + 1}. ${x.name}',
                       style: TextStyle(
                           fontWeight: FontWeight.bold,
-                          color: off ? Colors.white38 : null)),
+                          color: off ? kcT38 : null)),
                   subtitle: Text('${x.unit}$tag${off ? ' • مستبعد من الشيت' : ''}',
-                      style: const TextStyle(fontSize: 11, color: Colors.white60)),
+                      style: TextStyle(fontSize: 11, color: kcT60)),
                 ),
               );
             },
@@ -15860,7 +16081,7 @@ class _ManPowerExtrasScreenState extends State<ManPowerExtrasScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setD) => AlertDialog(
-          backgroundColor: const Color(0xFF1E293B),
+          backgroundColor: kcSurf,
           title: Text(team ? 'إضافة يدوي: ${shortName(row.name)}' : row.name,
               style: const TextStyle(fontSize: 15)),
           content: SizedBox(
@@ -15871,7 +16092,7 @@ class _ManPowerExtrasScreenState extends State<ManPowerExtrasScreen> {
                     team
                         ? 'أيام مش متسجلة في اليومية — بتظهر في ManPower والاعتيادي/العارضة بيتخصموا من الرصيد. مش بتظهر في اليومية ولا التوزيع.'
                         : 'أرقامه في الفترة ${formatDateIso(widget.from)} ← ${formatDateIso(widget.to)}',
-                    style: const TextStyle(fontSize: 11, color: Colors.white60)),
+                    style: TextStyle(fontSize: 11, color: kcT60)),
                 ...kMpSourceTypes
                     .where((t) => appSettings.colFor(t) != 0 || (counts[t] ?? 0) > 0)
                     .map((t) => NumTile(
@@ -15918,7 +16139,7 @@ class _ManPowerExtrasScreenState extends State<ManPowerExtrasScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setD) => AlertDialog(
-          backgroundColor: const Color(0xFF1E293B),
+          backgroundColor: kcSurf,
           title: Text(o == null ? 'حد من برّه التيم' : 'تعديل ${o.name}'),
           content: SingleChildScrollView(
             child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -15947,8 +16168,8 @@ class _ManPowerExtrasScreenState extends State<ManPowerExtrasScreen> {
                   decoration: const InputDecoration(
                       labelText: 'المحافظة', border: OutlineInputBorder(), isDense: true)),
               const SizedBox(height: 6),
-              const Text('بيفضل في ManPower كل شهر لحد ما تشيله — ومالوش دعوة بالتوزيع ولا اليومية ولا الأرصدة.',
-                  style: TextStyle(fontSize: 11, color: Colors.white60)),
+              Text('بيفضل في ManPower كل شهر لحد ما تشيله — ومالوش دعوة بالتوزيع ولا اليومية ولا الأرصدة.',
+                  style: TextStyle(fontSize: 11, color: kcT60)),
             ]),
           ),
           actions: [
@@ -15980,7 +16201,7 @@ class _ManPowerExtrasScreenState extends State<ManPowerExtrasScreen> {
     final v = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: kcSurf,
         title: Text('شيل ${o.name}'),
         content: const Text('يتشال من إمتى؟ الفترات اللي قبل كده بتفضل زي ما هي.'),
         actions: [
@@ -15989,7 +16210,7 @@ class _ManPowerExtrasScreenState extends State<ManPowerExtrasScreen> {
               onPressed: () => Navigator.pop(ctx, 'next'),
               child: const Text('من الفترة الجاية')),
           FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+              style: FilledButton.styleFrom(backgroundColor: kcRed),
               onPressed: () => Navigator.pop(ctx, 'now'),
               child: const Text('من الفترة دي')),
         ],
@@ -16016,29 +16237,29 @@ class _ManPowerExtrasScreenState extends State<ManPowerExtrasScreen> {
         title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('إضافات الشهر'),
           Text('${formatDateIso(widget.from)} ← ${formatDateIso(widget.to)}',
-              style: const TextStyle(fontSize: 11, color: Colors.white54)),
+              style: TextStyle(fontSize: 11, color: kcT54)),
         ]),
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _editOutsider(),
-        backgroundColor: const Color(0xFF22C55E),
-        foregroundColor: Colors.black,
+        backgroundColor: kcPri,
+        foregroundColor: kcOnPri,
         icon: const Icon(Icons.person_add_alt_rounded),
         label: const Text('حد من برّه التيم'),
       ),
       body: ListView(padding: const EdgeInsets.fromLTRB(12, 8, 12, 90), children: [
-        const Text('من برّه التيم (ManPower بس)',
-            style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFFF59E0B))),
+        Text('من برّه التيم (ManPower بس)',
+            style: TextStyle(fontWeight: FontWeight.bold, color: kcAmber2)),
         if (outs.isEmpty)
-          const Padding(
+          Padding(
             padding: EdgeInsets.symmetric(vertical: 8),
             child: Text('مفيش — اضغط «حد من برّه التيم»',
-                style: TextStyle(fontSize: 12, color: Colors.white54)),
+                style: TextStyle(fontSize: 12, color: kcT54)),
           ),
         ...outs.map((o) {
           final row = rows.where((r) => r.id == o.id).toList();
           return Card(
-            color: const Color(0xFF1E293B),
+            color: kcSurf,
             child: ListTile(
               dense: true,
               title: Text(o.name, style: const TextStyle(fontWeight: FontWeight.bold)),
@@ -16063,28 +16284,321 @@ class _ManPowerExtrasScreenState extends State<ManPowerExtrasScreen> {
           );
         }),
         const SizedBox(height: 12),
-        const Text('التيم — أيام يدوي مش متسجلة في اليومية',
-            style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF38BDF8))),
-        const Text('بتتخصم من الرصيد ومش بتظهر في اليومية ولا التوزيع.',
-            style: TextStyle(fontSize: 11, color: Colors.white54)),
+        Text('التيم — أيام يدوي مش متسجلة في اليومية',
+            style: TextStyle(fontWeight: FontWeight.bold, color: kcInfo)),
+        Text('بتتخصم من الرصيد ومش بتظهر في اليومية ولا التوزيع.',
+            style: TextStyle(fontSize: 11, color: kcT54)),
         const SizedBox(height: 6),
         ...team.map((row) {
           final sum = extraSummary(row.extra);
           return Card(
-            color: const Color(0xFF1E293B),
+            color: kcSurf,
             child: ListTile(
               dense: true,
               title: Text(shortName(row.name)),
               subtitle: Text(
                   '${row.unit}${row.kind == 'deleted' ? ' • اتمسح (لحد آخر الفترة)' : ''}${sum.isEmpty ? '' : '\n$sum (يدوي)'}',
                   style: TextStyle(
-                      fontSize: 11, color: sum.isEmpty ? Colors.white54 : Colors.amber)),
+                      fontSize: 11, color: sum.isEmpty ? kcT54 : kcAmber)),
               trailing: const Icon(Icons.edit_note_rounded),
               onTap: () => _editCounts(row),
             ),
           );
         }),
       ]),
+    );
+  }
+}
+
+// ==================== المظهر (v19: الألوان والثيمات والوضع الداكن) ====================
+// الافتراضي «أخضر A2R» + غامق = نفس شكل التطبيق القديم بالظبط.
+// الشيتات (Excel) وصورها مش بتتأثر بالثيم خالص.
+
+class TeamPal {
+  final String name;
+  final Color dBg, dSurf, dPri, dSec, dText, dOnPri;
+  final Color lBg, lSurf, lPri, lSec, lText, lOnPri;
+  const TeamPal(this.name,
+      {required this.dBg,
+      required this.dSurf,
+      required this.dPri,
+      required this.dSec,
+      required this.dText,
+      required this.dOnPri,
+      required this.lBg,
+      required this.lSurf,
+      required this.lPri,
+      required this.lSec,
+      required this.lText,
+      required this.lOnPri});
+}
+
+const List<TeamPal> kTeamPals = [
+  TeamPal('أخضر A2R',
+      dBg: Color(0xFF0F172A), dSurf: Color(0xFF1E293B), dPri: Color(0xFF22C55E),
+      dSec: Color(0xFF38BDF8), dText: Color(0xFFFFFFFF), dOnPri: Color(0xFF000000),
+      lBg: Color(0xFFF1F5F9), lSurf: Color(0xFFFFFFFF), lPri: Color(0xFF15803D),
+      lSec: Color(0xFF0369A1), lText: Color(0xFF0F172A), lOnPri: Color(0xFFFFFFFF)),
+  TeamPal('ذهبي رملي',
+      dBg: Color(0xFF17150F), dSurf: Color(0xFF221F19), dPri: Color(0xFFD4B56C),
+      dSec: Color(0xFF7FBFB0), dText: Color(0xFFEFE9DC), dOnPri: Color(0xFF1A160E),
+      lBg: Color(0xFFF3EFE7), lSurf: Color(0xFFFBF9F5), lPri: Color(0xFF8E6E2C),
+      lSec: Color(0xFF3C8A7A), lText: Color(0xFF2E2A22), lOnPri: Color(0xFFFFFFFF)),
+  TeamPal('جرافيت فضي',
+      dBg: Color(0xFF131416), dSurf: Color(0xFF1E2023), dPri: Color(0xFFC9D1DA),
+      dSec: Color(0xFFD4B56C), dText: Color(0xFFECEEF1), dOnPri: Color(0xFF15171A),
+      lBg: Color(0xFFEFF0F2), lSurf: Color(0xFFFCFCFD), lPri: Color(0xFF4F5964),
+      lSec: Color(0xFFA7843A), lText: Color(0xFF202326), lOnPri: Color(0xFFFFFFFF)),
+  TeamPal('مريمية',
+      dBg: Color(0xFF131918), dSurf: Color(0xFF1D2524), dPri: Color(0xFF8CC2B2),
+      dSec: Color(0xFFD9B66E), dText: Color(0xFFE4EBE8), dOnPri: Color(0xFF0F1A17),
+      lBg: Color(0xFFEEF2F0), lSurf: Color(0xFFFAFCFB), lPri: Color(0xFF4F8576),
+      lSec: Color(0xFFA27A2E), lText: Color(0xFF22302C), lOnPri: Color(0xFFFFFFFF)),
+  TeamPal('لافندر',
+      dBg: Color(0xFF151724), dSurf: Color(0xFF1F2232), dPri: Color(0xFF98A6E6),
+      dSec: Color(0xFF7FC4B8), dText: Color(0xFFE6E8F2), dOnPri: Color(0xFF151826),
+      lBg: Color(0xFFEEF0F7), lSurf: Color(0xFFFBFBFE), lPri: Color(0xFF6476C4),
+      lSec: Color(0xFF2F8576), lText: Color(0xFF262B3F), lOnPri: Color(0xFFFFFFFF)),
+  TeamPal('أحمر',
+      dBg: Color(0xFF181012), dSurf: Color(0xFF241A1C), dPri: Color(0xFFE53935),
+      dSec: Color(0xFFD4B56C), dText: Color(0xFFF0E6E7), dOnPri: Color(0xFFFFFFFF),
+      lBg: Color(0xFFF5EEEE), lSurf: Color(0xFFFCF8F8), lPri: Color(0xFFD32F2F),
+      lSec: Color(0xFF3C8A7A), lText: Color(0xFF2F2224), lOnPri: Color(0xFFFFFFFF)),
+  TeamPal('أزرق',
+      dBg: Color(0xFF10141A), dSurf: Color(0xFF1A2029), dPri: Color(0xFF6FA3E8),
+      dSec: Color(0xFFD4B56C), dText: Color(0xFFE6ECF3), dOnPri: Color(0xFF0C1420),
+      lBg: Color(0xFFEDF1F6), lSurf: Color(0xFFFAFBFD), lPri: Color(0xFF2F6DB8),
+      lSec: Color(0xFFA7843A), lText: Color(0xFF1F2733), lOnPri: Color(0xFFFFFFFF)),
+  TeamPal('زمردي',
+      dBg: Color(0xFF0F1512), dSurf: Color(0xFF18211D), dPri: Color(0xFF5FC49A),
+      dSec: Color(0xFFD4B56C), dText: Color(0xFFE3EEE8), dOnPri: Color(0xFF0B1811),
+      lBg: Color(0xFFEDF3EF), lSurf: Color(0xFFFAFCFB), lPri: Color(0xFF23805C),
+      lSec: Color(0xFFA7843A), lText: Color(0xFF1F2C26), lOnPri: Color(0xFFFFFFFF)),
+  TeamPal('كحلي ذهبي',
+      dBg: Color(0xFF0E1321), dSurf: Color(0xFF18203A), dPri: Color(0xFFD4B56C),
+      dSec: Color(0xFF7FBFB0), dText: Color(0xFFEAEDF5), dOnPri: Color(0xFF141007),
+      lBg: Color(0xFFEDF0F6), lSurf: Color(0xFFFBFBFD), lPri: Color(0xFF8E6E2C),
+      lSec: Color(0xFF2E4A8A), lText: Color(0xFF1C2236), lOnPri: Color(0xFFFFFFFF)),
+  TeamPal('نبيتي ذهبي',
+      dBg: Color(0xFF170E12), dSurf: Color(0xFF25181E), dPri: Color(0xFFD4B56C),
+      dSec: Color(0xFFE0A3B4), dText: Color(0xFFF1E7EA), dOnPri: Color(0xFF1A1209),
+      lBg: Color(0xFFF5EEEF), lSurf: Color(0xFFFCF8F9), lPri: Color(0xFF8E6E2C),
+      lSec: Color(0xFF8A3A52), lText: Color(0xFF2E2125), lOnPri: Color(0xFFFFFFFF)),
+];
+
+const Map<String, String> kThemeModes = {
+  'dark': 'غامق',
+  'light': 'فاتح',
+  'system': 'حسب الموبايل',
+};
+
+class TeamTheme {
+  static int pal = 0;
+  static String mode = 'dark';
+  static Brightness platform = Brightness.dark;
+  static final ValueNotifier<int> rev = ValueNotifier<int>(0);
+
+  static bool get dark =>
+      mode == 'system' ? platform == Brightness.dark : mode != 'light';
+  static TeamPal get p => kTeamPals[pal.clamp(0, kTeamPals.length - 1)];
+
+  static Future<void> load() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      pal = (sp.getInt('ui_theme_pal') ?? 0).clamp(0, kTeamPals.length - 1);
+      final m = sp.getString('ui_theme_mode') ?? 'dark';
+      mode = kThemeModes.containsKey(m) ? m : 'dark';
+    } catch (_) {}
+  }
+
+  static Future<void> set({int? palette, String? newMode}) async {
+    if (palette != null) pal = palette.clamp(0, kTeamPals.length - 1);
+    if (newMode != null && kThemeModes.containsKey(newMode)) mode = newMode;
+    rev.value++;
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setInt('ui_theme_pal', pal);
+      await sp.setString('ui_theme_mode', mode);
+    } catch (_) {}
+  }
+
+  static ThemeData themeData() {
+    final d = dark;
+    final pp = p;
+    final bg = d ? pp.dBg : pp.lBg;
+    final text = d ? pp.dText : pp.lText;
+    return ThemeData(
+      useMaterial3: true,
+      brightness: d ? Brightness.dark : Brightness.light,
+      scaffoldBackgroundColor: bg,
+      colorScheme: d
+          ? ColorScheme.dark(
+              primary: pp.dPri,
+              secondary: pp.dSec,
+              surface: pp.dSurf,
+              error: const Color(0xFFEF4444),
+              onPrimary: pp.dOnPri,
+              onSecondary: _onColor(pp.dSec),
+              onSurface: text,
+            )
+          : ColorScheme.light(
+              primary: pp.lPri,
+              secondary: pp.lSec,
+              surface: pp.lSurf,
+              error: const Color(0xFFDC2626),
+              onPrimary: pp.lOnPri,
+              onSecondary: _onColor(pp.lSec),
+              onSurface: text,
+            ),
+      appBarTheme: AppBarTheme(
+        backgroundColor: bg,
+        foregroundColor: text,
+        elevation: 0,
+        centerTitle: true,
+        titleTextStyle: TextStyle(
+          fontSize: 20,
+          fontWeight: FontWeight.bold,
+          color: text,
+        ),
+      ),
+    );
+  }
+}
+
+/// لون الكلام فوق لون معيّن (أسود على الفاتح، أبيض على الغامق).
+Color _onColor(Color c) =>
+    c.computeLuminance() > 0.35 ? Colors.black : Colors.white;
+
+Color get kcBg => TeamTheme.dark ? TeamTheme.p.dBg : TeamTheme.p.lBg;
+Color get kcSurf => TeamTheme.dark ? TeamTheme.p.dSurf : TeamTheme.p.lSurf;
+Color get kcPri => TeamTheme.dark ? TeamTheme.p.dPri : TeamTheme.p.lPri;
+Color get kcOnPri => TeamTheme.dark ? TeamTheme.p.dOnPri : TeamTheme.p.lOnPri;
+Color get kcT => TeamTheme.dark ? TeamTheme.p.dText : TeamTheme.p.lText;
+// درجات الكلام: في الغامق نفس شفافية white70/white54… بالظبط، وفي الفاتح أغمق شوية عشان تتقري.
+Color _kcTA(int darkA, int lightA) =>
+    kcT.withAlpha(TeamTheme.dark ? darkA : lightA);
+Color get kcT70 => _kcTA(0xB3, 0xD6);
+Color get kcT60 => _kcTA(0x99, 0xC2);
+Color get kcT54 => _kcTA(0x8A, 0xB3);
+Color get kcT38 => _kcTA(0x62, 0x8F);
+Color get kcT24 => _kcTA(0x3D, 0x5C);
+Color get kcT12 => _kcTA(0x1F, 0x29);
+Color get kcT10 => _kcTA(0x1A, 0x21);
+// ألوان المعنى (إجازة/تغطية/كاملة…) ثابتة في كل الثيمات — أغمق في الفاتح بس.
+Color get kcOk => TeamTheme.dark ? const Color(0xFF22C55E) : const Color(0xFF15803D);
+Color get kcInfo => TeamTheme.dark ? const Color(0xFF38BDF8) : const Color(0xFF0369A1);
+Color get kcAmber => TeamTheme.dark ? Colors.amber : const Color(0xFFB45309);
+Color get kcAmberA => TeamTheme.dark ? Colors.amberAccent : const Color(0xFFB45309);
+Color get kcAmber2 => TeamTheme.dark ? const Color(0xFFF59E0B) : const Color(0xFFB45309);
+Color get kcRed => TeamTheme.dark ? Colors.redAccent : const Color(0xFFC62828);
+Color get kcRedSoft => TeamTheme.dark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C);
+Color get kcRedSofter => TeamTheme.dark ? const Color(0xFFFECACA) : const Color(0xFF991B1B);
+Color get kcOrange => TeamTheme.dark ? Colors.orangeAccent : const Color(0xFFC2410C);
+Color get kcDeepOrange => TeamTheme.dark ? Colors.deepOrangeAccent : const Color(0xFFC2410C);
+Color get kcViolet => TeamTheme.dark ? const Color(0xFFA78BFA) : const Color(0xFF6D28D9);
+
+/// اختيار الألوان والوضع (الإعدادات ← المظهر).
+class ThemePicker extends StatelessWidget {
+  const ThemePicker({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<int>(
+      valueListenable: TeamTheme.rev,
+      builder: (context, _, __) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('الوضع', style: TextStyle(fontSize: 13, color: kcT70)),
+            const SizedBox(height: 6),
+            SegmentedButton<String>(
+              showSelectedIcon: false,
+              style: SegmentedButton.styleFrom(
+                selectedBackgroundColor: kcPri,
+                selectedForegroundColor: kcOnPri,
+                foregroundColor: kcT70,
+              ),
+              segments: [
+                for (final e in kThemeModes.entries)
+                  ButtonSegment<String>(
+                    value: e.key,
+                    label: Text(e.value, style: const TextStyle(fontSize: 12)),
+                    icon: Icon(
+                        e.key == 'dark'
+                            ? Icons.dark_mode_rounded
+                            : e.key == 'light'
+                                ? Icons.light_mode_rounded
+                                : Icons.phone_android_rounded,
+                        size: 16),
+                  ),
+              ],
+              selected: {TeamTheme.mode},
+              onSelectionChanged: (s) => TeamTheme.set(newMode: s.first),
+            ),
+            const SizedBox(height: 14),
+            Text('الألوان', style: TextStyle(fontSize: 13, color: kcT70)),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 10,
+              runSpacing: 12,
+              alignment: WrapAlignment.start,
+              children: [
+                for (var i = 0; i < kTeamPals.length; i++)
+                  _swatch(i),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text('الشيتات وصورها بتفضل زي ما هي — الألوان للتطبيق بس',
+                style: TextStyle(fontSize: 11, color: kcT54)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _swatch(int i) {
+    final p = kTeamPals[i];
+    final sel = TeamTheme.pal == i;
+    final pri = TeamTheme.dark ? p.dPri : p.lPri;
+    final bg = TeamTheme.dark ? p.dBg : p.lBg;
+    return GestureDetector(
+      onTap: () => TeamTheme.set(palette: i),
+      child: SizedBox(
+        width: 62,
+        child: Column(
+          children: [
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: LinearGradient(
+                  begin: Alignment.topRight,
+                  end: Alignment.bottomLeft,
+                  colors: [pri, pri, bg, bg],
+                  stops: const [0, 0.5, 0.5, 1],
+                ),
+                border: Border.all(
+                    color: sel ? kcT : kcT24, width: sel ? 3 : 1),
+              ),
+              child: sel
+                  ? Icon(Icons.check_rounded,
+                      size: 20, color: TeamTheme.dark ? p.dOnPri : p.lOnPri)
+                  : null,
+            ),
+            const SizedBox(height: 4),
+            Text(p.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: sel ? FontWeight.bold : FontWeight.normal,
+                    color: sel ? kcT : kcT60)),
+          ],
+        ),
+      ),
     );
   }
 }
