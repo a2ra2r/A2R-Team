@@ -1349,6 +1349,15 @@ Future<void> showExportedFileSheet(
 bool isLeaveType(String t) =>
     t == 'اعتيادي' || t == 'عارضة' || t == 'مرضي' || t == 'غياب';
 
+/// v19: عمود الوحدة في ManPower — المشرف «مشرف» والجوكر «جوكر» (من غير «وحدة مرور»)،
+/// والباقي اسم الوحدة زي ما هو. الجوكر المؤقت أساسي في وحدته ← اسم وحدته.
+String manPowerUnitCell(ManPowerRow row) {
+  final role = row.role.trim();
+  if (role == 'مشرف') return 'مشرف';
+  if (role == 'جوكر') return 'جوكر';
+  return fullUnitNameForManPower(row.unit, gov: row.gov);
+}
+
 String fullUnitNameForManPower(String rawUnit, {String gov = ''}) {
   final trimmed = rawUnit.trim();
   if (trimmed.isEmpty) return '';
@@ -4109,6 +4118,8 @@ class ManPowerRow {
   final String gov;
   final String kind; // team | deleted | outside
   final MpExtra? extra;
+  /// v19: دور الموظف (مشرف/جوكر ← بيتكتبوا كده في عمود الوحدة في ManPower)
+  final String role;
   ManPowerRow({
     required this.id,
     required this.name,
@@ -4116,6 +4127,7 @@ class ManPowerRow {
     required this.gov,
     this.kind = 'team',
     this.extra,
+    this.role = '',
   });
 }
 
@@ -4144,6 +4156,7 @@ List<ManPowerRow> manPowerRowsFor({
         name: e.name,
         unit: e.unit,
         gov: oneGov.isNotEmpty ? oneGov : e.gov,
+        role: e.role,
         extra: r.mp.extraFor(p, e.id)));
   }
   for (final d in r.mp.deleted) {
@@ -4155,6 +4168,7 @@ List<ManPowerRow> manPowerRowsFor({
         unit: d.unit,
         gov: oneGov.isNotEmpty ? oneGov : d.gov,
         kind: 'deleted',
+        role: d.role,
         extra: r.mp.extraFor(p, d.id)));
   }
   for (final o in r.mp.outsiders) {
@@ -5470,7 +5484,8 @@ List<int> buildManPowerBytes({
   final s = settings ?? appSettings;
   final list = rows ??
       employees
-          .map((e) => ManPowerRow(id: e.id, name: e.name, unit: e.unit, gov: e.gov))
+          .map((e) => ManPowerRow(
+              id: e.id, name: e.name, unit: e.unit, gov: e.gov, role: e.role))
           .toList();
   final lateCol = s.mpTypeCols.values.contains(9);
   final Map<int, Map<int, dynamic>> cellUpdates = {};
@@ -5480,7 +5495,7 @@ List<int> buildManPowerBytes({
     cellUpdates[i + 2] = {
       1: i + 1,
       2: s.nameMp == 'full' ? row.name : formatPersonName(row.name, s.nameMp),
-      3: fullUnitNameForManPower(row.unit, gov: row.gov),
+      3: manPowerUnitCell(row),
       4: row.gov,
       5: cols[5] ?? 0,
       6: cols[6] ?? 0,
@@ -13097,6 +13112,8 @@ Color ruleTargetColor(String t) => t == kTypeJoker
 /// v9: قايمة بتتعدل في مكانها في كل القواعد: كل صف = اختيار تقدر تغيّره (وحدة/اسم)،
 /// ↑↓ للترتيب، ✕ للمسح، وتحت اختيار «＋ ضيف…» بيزوّد صف جديد.
 const String _kNewUnitSentinel = '\u0000newunit';
+/// v19: عنوان مجموعة جوه قايمة الأسماء (مش اختيار).
+const String kHeadItem = '\u0000head:';
 Widget editableList({
   required String label,
   required List<String> list,
@@ -13252,9 +13269,66 @@ class _RulesScreenState extends State<RulesScreen> {
         dirty = true;
       });
 
+  /// v19: الجواكر لكل قوايم القواعد — دورهم «جوكر» + المتعلّمين في جدول الجواكر،
+  /// وبعدهم الجواكر المؤقتين (من غير تكرار). مبتعتمدش على علامة «في جدول الجواكر» بس.
+  List<String> get _regularJokerOpts {
+    final temp = tempJokerNames(widget.employees);
+    final out = <String>[];
+    void add(String n) {
+      final s = shortName(n);
+      if (s.isEmpty || temp.any((t) => samePerson(t, s))) return;
+      if (!out.any((x) => sameShort(x, s))) out.add(s);
+    }
+    for (final e in widget.employees) {
+      if (e.role == 'جوكر') add(e.name);
+    }
+    for (final n in widget.jokerNames) {
+      add(n);
+    }
+    return out;
+  }
+
+  List<String> get _tempJokerOpts {
+    final out = <String>[];
+    for (final n in tempJokerNames(widget.employees)) {
+      if (!out.any((x) => sameShort(x, n))) out.add(n);
+    }
+    return out;
+  }
+
+  List<String> get _jokerOpts => [..._regularJokerOpts, ..._tempJokerOpts];
+
+  /// v19: اختيارات الأسماء بعناوين (الجواكر / جواكر مؤقتين / باقي التيم) عشان يبانوا.
+  List<DropdownMenuItem<String>> _personItems(List<String> opts) {
+    final reg = _regularJokerOpts, temp = _tempJokerOpts;
+    int grp(String n) => reg.any((x) => sameShort(x, n))
+        ? 0
+        : temp.any((x) => sameShort(x, n))
+            ? 1
+            : 2;
+    final groups = opts.map(grp).toSet();
+    final showHeads = groups.length > 1;
+    const heads = ['الجواكر', 'جواكر مؤقتين', 'باقي التيم'];
+    final out = <DropdownMenuItem<String>>[];
+    var last = -1;
+    for (final n in opts) {
+      final g = grp(n);
+      if (showHeads && g != last && g > last) {
+        out.add(DropdownMenuItem<String>(
+            value: '$kHeadItem${heads[g]}',
+            enabled: false,
+            child: Text('— ${heads[g]} —',
+                style: TextStyle(fontSize: 12, color: kcAmber2, fontWeight: FontWeight.bold))));
+        last = g;
+      }
+      out.add(DropdownMenuItem(value: n, child: Text(n)));
+    }
+    return out;
+  }
+
   List<String> _namesWith(String current) {
     final out = <String>[];
-    for (final n in [...widget.jokerNames, ...widget.peopleNames]) {
+    for (final n in [..._jokerOpts, ...widget.jokerNames, ...widget.peopleNames]) {
       if (!out.any((x) => sameShort(x, n))) out.add(n);
     }
     if (current.isNotEmpty && !out.any((x) => sameShort(x, current))) {
@@ -13450,11 +13524,9 @@ class _RulesScreenState extends State<RulesScreen> {
         isExpanded: true,
         decoration: InputDecoration(
             labelText: label, border: const OutlineInputBorder(), isDense: true),
-        items: opts
-            .map((n) => DropdownMenuItem(value: n, child: Text(n)))
-            .toList(),
+        items: _personItems(opts),
         onChanged: (v) {
-          if (v != null) _set(() => onPick(shortName(v)));
+          if (v != null && !v.startsWith(kHeadItem)) _set(() => onPick(shortName(v)));
         },
       ),
     );
@@ -13634,7 +13706,7 @@ class _RulesScreenState extends State<RulesScreen> {
   /// v9: كارت «الجوكر ووحداته» — كل حاجة بتتعدل في مكانها.
   Widget _jokerCard(CustomRule c) {
     c.normalizeCard();
-    final jokers = widget.jokerNames;
+    final jokers = _jokerOpts;
     final units = _unitOpts();
     final dup = r.custom.where((x) =>
         x.type == kRuleJokerCard &&
@@ -13913,7 +13985,7 @@ class _RulesScreenState extends State<RulesScreen> {
 
   /// v13: محرر نسخة إضافية من تناوب / جوكر مربوط بأساسي / إجازة رسمية.
   List<Widget> _instEditor(String key, Map<String, dynamic> m) {
-    final jokers = widget.jokerNames;
+    final jokers = _jokerOpts;
     String g(String k) => '${m[k] ?? ''}';
     switch (key) {
       case kBRotation:
@@ -13969,10 +14041,10 @@ class _RulesScreenState extends State<RulesScreen> {
   }
 
   List<Widget> _editorFor(String key) {
-    final jokers = widget.jokerNames;
+    final jokers = _jokerOpts;
     switch (key) {
       case kBCompany:
-        final sheet4 = companySheetJokers(jokers, r,
+        final sheet4 = companySheetJokers(widget.jokerNames, r,
             tempJokers: tempJokerNames(widget.employees));
         return [
           _ordered('الجواكر في الشيت (بالترتيب):', r.companyJokers, _companyOpts,
@@ -14229,7 +14301,7 @@ class _RulesScreenState extends State<RulesScreen> {
     if (pick == null || !mounted) return;
     if (pick == 'card') {
       // جوكر لسه ملوش كارت ← اختياره جاهز
-      final free = widget.jokerNames.firstWhere(
+      final free = _jokerOpts.firstWhere(
           (j) => !r.custom.any((c) => c.type == kRuleJokerCard && sameShort(c.person, j)),
           orElse: () => '');
       _set(() => r.custom.add(CustomRule(
@@ -14376,9 +14448,9 @@ class _RulesScreenState extends State<RulesScreen> {
                 c.type == kRuleLinkAny)
             ? _namesWith(c.person)
             : <String>[
-                ...widget.jokerNames,
+                ..._jokerOpts,
                 ..._namesWith(c.person)
-                    .where((n) => !widget.jokerNames.any((j) => sameShort(j, n))),
+                    .where((n) => !_jokerOpts.any((j) => sameShort(j, n))),
               ];
         DropdownButtonFormField<String> personBox(
             String label, String value, void Function(String) set,
@@ -14393,10 +14465,11 @@ class _RulesScreenState extends State<RulesScreen> {
                 labelText: label,
                 border: const OutlineInputBorder(),
                 isDense: true),
-            items: opts
-                .map((n) => DropdownMenuItem(value: n, child: Text(n)))
-                .toList(),
-            onChanged: (v) => setD(() => set(shortName(v ?? ''))),
+            items: _personItems(opts),
+            onChanged: (v) {
+              if (v == null || v.startsWith(kHeadItem)) return;
+              setD(() => set(shortName(v)));
+            },
           );
         }
 
@@ -14544,15 +14617,20 @@ class _RulesScreenState extends State<RulesScreen> {
                       c.type != kRuleMaxCover &&
                       c.type != kRuleMaxCoverAll)
                     DropdownButtonFormField<String>(
-                      initialValue: units.contains(c.unit) ? c.unit : null,
+                      initialValue: units.contains(c.unit)
+                          ? c.unit
+                          : (c.type == kRuleLeaveCap ? '' : null),
                       isExpanded: true,
                       decoration: const InputDecoration(
                           labelText: 'الوحدة',
                           border: OutlineInputBorder(),
                           isDense: true),
-                      items: units
-                          .map((u) => DropdownMenuItem(value: u, child: Text(u)))
-                          .toList(),
+                      items: [
+                        // v19: تنبيه الإجازات ممكن يبقى لأي وحدة (كان مفيش رجوع بعد اختيار وحدة)
+                        if (c.type == kRuleLeaveCap)
+                          const DropdownMenuItem(value: '', child: Text('أي وحدة')),
+                        ...units.map((u) => DropdownMenuItem(value: u, child: Text(u))),
+                      ],
                       onChanged: (v) => setD(() => c.unit = v ?? ''),
                     ),
                   if (c.type == kRuleFixedDay || c.type == kRuleDayOff) ...[
