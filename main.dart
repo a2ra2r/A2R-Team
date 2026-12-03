@@ -5605,6 +5605,7 @@ class MainHomeScreen extends StatefulWidget {
 class _MainHomeScreenState extends State<MainHomeScreen>
     with WidgetsBindingObserver {
   int _tabIndex = 0;
+  final GlobalKey<_DailyTabState> _dailyKey = GlobalKey<_DailyTabState>(); // v17
   List<Employee> employees = [];
   List<DailyRecord> records = [];
   Map<String, Map<String, Map<String, String>>> weeklyJokers = {};
@@ -5907,6 +5908,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     }
     await prefs.setString('a2r_leave_popup_day', iso);
     final jm = _jokerDayMap(today);
+    final upcoming = upcomingLeaves(records, today); // v17
     String coverFor(DailyRecord r) {
       if (r.coveredBy.trim().isNotEmpty) return shortName(r.coveredBy);
       final uk = matchUnitKeyGlobal(r.unit);
@@ -5985,6 +5987,16 @@ class _MainHomeScreenState extends State<MainHomeScreen>
                         style: const TextStyle(fontSize: 13)),
                   ),
                 ],
+                if (upcoming.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  const Text('الأيام الجاية:',
+                      style: TextStyle(fontWeight: FontWeight.bold)),
+                  for (final e in upcoming.entries)
+                    Text(
+                      '• ${weekdayName(DateTime.parse(e.key))}: ${e.value.map((r) => '${appName(r.employeeName)} (${r.type})').join('، ')}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                ],
               ],
             ),
           ),
@@ -5994,12 +6006,29 @@ class _MainHomeScreenState extends State<MainHomeScreen>
               onPressed: () => Navigator.pop(ctx, 'off'),
               child: const Text('متظهرش تاني',
                   style: TextStyle(fontSize: 12, color: Colors.white54))),
+          TextButton.icon(
+              onPressed: () => Navigator.pop(ctx, 'wa'),
+              icon: const Icon(Icons.share_rounded,
+                  size: 16, color: Color(0xFF22C55E)),
+              label: const Text('واتساب')),
           FilledButton(
               onPressed: () => Navigator.pop(ctx, 'ok'),
               child: const Text('تمام')),
         ],
       ),
     );
+    if (res == 'wa') {
+      // v17: حالة النهارده لواتساب
+      await shareTextToWhatsApp(todayStatusTextFor(
+        date: today,
+        employees: employees,
+        records: records,
+        jokerNames: activeJokerNames,
+        weeklyJokers: weeklyJokers,
+        rotationSwapped: rotationSwapped,
+      ));
+      _snack('اتنسخت حالة النهارده — اختار واتساب من القايمة 📋');
+    }
     if (res == 'off') {
       await prefs.setBool('a2r_leave_popup_off', true);
       _snack('مش هتظهر تاني لوحدها — ترجّعها من «التيم» ← ⋮، أو افتحها من زرار «مين إجازة النهارده» فوق في اليومية');
@@ -6651,6 +6680,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
 
     final pages = [
       DailyTab(
+        key: _dailyKey,
         employees: employees,
         records: records,
         jokerNames: activeJokerNames,
@@ -6836,6 +6866,12 @@ class _MainHomeScreenState extends State<MainHomeScreen>
         onImportExcel: _importFromExcel,
         onTeamTemplate: _exportTeamTemplate,
         onNotify: _snack,
+        onQuickLeave: (emp) async {
+          // v17: ضغطة طويلة على اسم في التيم ← اليومية + نفس شاشة التسجيل
+          setState(() => _tabIndex = 0);
+          await WidgetsBinding.instance.endOfFrame;
+          await _dailyKey.currentState?.quickRecord(emp);
+        },
       ),
     ];
 
@@ -7565,6 +7601,289 @@ DayMark dayMarkFor({
   return DayMark(dayRecs.length, probs.toSet().toList());
 }
 
+// ==================== v17: حالة التيم بنظرة واحدة ====================
+
+/// حالة خانة الوحدة في «لوحة الوحدات النهارده»: closed / short / cover / ok.
+String unitBoardState({
+  required bool closed,
+  required int present,
+  required int req,
+  required List<Map<String, String>> members,
+}) {
+  if (closed) return 'closed';
+  if (present < req) return 'short';
+  final covered = members.any((m) {
+    final t = m['tag'] ?? '';
+    return t.contains('تغطية') ||
+        t.contains('تكليف') ||
+        t.startsWith('يحلّ') ||
+        t.contains(':');
+  });
+  return covered ? 'cover' : 'ok';
+}
+
+/// حالة جوكر في يوم (شريط الجواكر): kind = leave / task / cover / idle.
+class JokerStripStatus {
+  final String kind;
+  final String label;
+  const JokerStripStatus(this.kind, this.label);
+}
+
+JokerStripStatus jokerStripStatusFor({
+  required String joker,
+  required List<DailyRecord> dayRecords,
+  required Map<String, List<Map<String, String>>> roster,
+  String sheetVal = '',
+}) {
+  final n = normalizeAr(shortName(joker));
+  for (final r in dayRecords) {
+    if (normalizeAr(shortName(r.employeeName)) != n) continue;
+    if (isLeaveType(r.type)) {
+      return JokerStripStatus('leave', r.type == 'غياب' ? 'غياب' : 'إجازة');
+    }
+  }
+  for (final r in dayRecords) {
+    if (r.type == 'تكليف' && normalizeAr(shortName(r.employeeName)) == n) {
+      final u = matchUnitKeyGlobal(r.unit) ?? r.unit;
+      return JokerStripStatus('task', 'مكلّف $u');
+    }
+  }
+  for (final e in roster.entries) {
+    for (final p in e.value) {
+      if (normalizeAr(shortName(p['name'] ?? '')) != n) continue;
+      final tag = p['tag'] ?? '';
+      if (tag.contains('تغطية') || tag.startsWith('يحلّ')) {
+        return JokerStripStatus('cover', 'بيغطي ${e.key}');
+      }
+      if (tag.startsWith('تكليف') || tag.contains(':')) {
+        return JokerStripStatus('task', 'مكلّف ${e.key}');
+      }
+      return JokerStripStatus('idle', 'فاضي — ${e.key}');
+    }
+  }
+  final sv = sheetVal.trim();
+  if (sv == 'إجازة') return const JokerStripStatus('leave', 'إجازة');
+  if (sv.contains('تغطية')) {
+    return JokerStripStatus('cover', 'بيغطي ${matchUnitKeyGlobal(sv) ?? sv}');
+  }
+  return const JokerStripStatus('idle', 'فاضي');
+}
+
+/// الإجازات والتكليفات في الأيام الجاية (من بكرة لحد [days] يوم) — مترتبة باليوم.
+Map<String, List<DailyRecord>> upcomingLeaves(
+    List<DailyRecord> records, DateTime from,
+    {int days = 7}) {
+  final start = DateTime(from.year, from.month, from.day);
+  final keys = <String>[
+    for (var i = 1; i <= days; i++) formatDateIso(start.add(Duration(days: i)))
+  ];
+  final out = <String, List<DailyRecord>>{};
+  for (final k in keys) {
+    final l = records
+        .where((r) => r.date == k && (isLeaveType(r.type) || r.type == 'تكليف'))
+        .toList();
+    if (l.isNotEmpty) out[k] = l;
+  }
+  return out;
+}
+
+/// جوكر متسجل إجازة بس متحطّ في وحدة في جدول الأسبوع.
+List<String> jokerLeavePlacedIssues(Map<String, String> dayMap,
+    List<DailyRecord> dayRecords, List<String> jokerNames) {
+  final out = <String>[];
+  for (final j in jokerNames) {
+    final onLeave = dayRecords
+        .any((r) => isLeaveType(r.type) && sameShort(r.employeeName, j));
+    if (!onLeave) continue;
+    final v = (dayMap[j] ?? '').trim();
+    if (v.isEmpty || v == 'إجازة' || v == appSettings.leaveWord || v == 'احتياطي') {
+      continue;
+    }
+    out.add('${shortName(j)} متسجل إجازة ومحطوط في $v');
+  }
+  return out;
+}
+
+/// مشاكل الأسبوع قبل التصدير: لكل يوم مشاكله («اليوم: المشكلة»). مبتمنعش التصدير.
+List<String> weekCheckIssues({
+  required DateTime weekStart,
+  required Map<String, Map<String, String>> week,
+  required List<Employee> employees,
+  required List<DailyRecord> records,
+  required List<String> jokerNames,
+  required Map<String, Map<String, Map<String, String>>> weeklyJokers,
+  required bool rotationSwapped,
+}) {
+  final wk = formatDateIso(weekStart);
+  final jokers = <String, Map<String, Map<String, String>>>{
+    ...weeklyJokers,
+    wk: week,
+  };
+  final out = <String>[];
+  for (var d = 0; d < 6; d++) {
+    final dt = weekStart.add(Duration(days: d));
+    final iso = formatDateIso(dt);
+    final dayRecs = records.where((r) => r.date == iso).toList();
+    final probs = <String>{
+      ...dayMarkFor(
+        date: dt,
+        employees: employees,
+        records: records,
+        jokerNames: jokerNames,
+        weeklyJokers: jokers,
+        rotationSwapped: rotationSwapped,
+      ).problems,
+      ...jokerLeavePlacedIssues(week['$d'] ?? const {}, dayRecs, jokerNames),
+    };
+    for (final p in probs) {
+      out.add('${weekdayName(dt)}: $p');
+    }
+  }
+  return out;
+}
+
+/// عدّاد التغطية: كام يوم غطّى كل جوكر (اليوم بيتحسب مرة واحدة).
+/// [dayMaps] = تاريخ ← (جوكر ← خانته في جدول الأسبوع).
+Map<String, int> coverageCounts({
+  required Map<String, Map<String, String>> dayMaps,
+  required List<DailyRecord> records,
+  required List<String> jokerNames,
+}) {
+  final out = <String, int>{for (final j in jokerNames) j: 0};
+  dayMaps.forEach((iso, m) {
+    for (final j in jokerNames) {
+      final inSheet = (m[j] ?? '').contains('تغطية');
+      final inRecs = records.any((r) =>
+          r.date == iso &&
+          r.coveredBy.trim().isNotEmpty &&
+          sameShort(r.coveredBy, j));
+      if (inSheet || inRecs) out[j] = (out[j] ?? 0) + 1;
+    }
+  });
+  return out;
+}
+
+/// نص «حالة النهارده» لواتساب.
+String buildTodayStatusText({
+  required DateTime date,
+  required List<DailyRecord> dayRecords,
+  required Map<String, JokerStripStatus> jokers,
+  required List<String> shortUnits,
+  String Function(String)? nameOf,
+}) {
+  final nm = nameOf ?? (String s) => s;
+  final sb = StringBuffer();
+  sb.writeln('📅 *حالة التيم — ${weekdayName(date)} ${formatArabicDate(date)}*');
+  sb.writeln('━━━━━━━━━━━━━━━━');
+  final leaves = dayRecords.where((r) => isLeaveType(r.type)).toList();
+  final tasks = dayRecords.where((r) => r.type == 'تكليف').toList();
+  if (leaves.isEmpty) {
+    sb.writeln('✅ مفيش حد إجازة');
+  } else {
+    sb.writeln('🏖️ *الإجازات (${leaves.length}):*');
+    for (final r in leaves) {
+      final c = r.coveredBy.trim().isEmpty ? '' : ' ← بيغطيه *${nm(r.coveredBy)}*';
+      sb.writeln('• ${nm(r.employeeName)} (${r.unit}) — ${r.type}$c');
+    }
+  }
+  if (tasks.isNotEmpty) {
+    sb.writeln('📌 *التكليفات:*');
+    for (final r in tasks) {
+      sb.writeln('• ${nm(r.employeeName)} ← ${r.unit}');
+    }
+  }
+  final cov = jokers.entries.where((e) => e.value.kind == 'cover').toList();
+  if (cov.isNotEmpty) {
+    sb.writeln('🧩 *التغطية:*');
+    for (final e in cov) {
+      sb.writeln('• ${nm(e.key)}: ${e.value.label}');
+    }
+  }
+  if (shortUnits.isNotEmpty) {
+    sb.writeln('⚠️ *وحدات ناقصة:* ${shortUnits.join('، ')}');
+  }
+  sb.writeln('━━━━━━━━━━━━━━━━');
+  sb.write('⚡ *A2R Team*');
+  return sb.toString();
+}
+
+/// نفس اللي فوق بس بيحسب كل حاجة من بيانات التطبيق.
+String todayStatusTextFor({
+  required DateTime date,
+  required List<Employee> employees,
+  required List<DailyRecord> records,
+  required List<String> jokerNames,
+  required Map<String, Map<String, Map<String, String>>> weeklyJokers,
+  required bool rotationSwapped,
+}) {
+  final iso = formatDateIso(date);
+  final dayRecs = records.where((r) => r.date == iso).toList();
+  final roster = computeUnitRoster(
+    date: date,
+    dayRecords: dayRecs,
+    employees: employees,
+    records: records,
+    jokerNames: jokerNames,
+    weeklyJokers: weeklyJokers,
+    rotationSwapped: rotationSwapped,
+  );
+  final jm = jokerSheetDayMapFor(
+    date: date,
+    employees: employees,
+    records: records,
+    jokerNames: jokerNames,
+    weeklyJokers: weeklyJokers,
+    rotationSwapped: rotationSwapped,
+  );
+  final js = <String, JokerStripStatus>{
+    for (final j in jokerNames)
+      j: jokerStripStatusFor(
+          joker: j, dayRecords: dayRecs, roster: roster, sheetVal: jm[j] ?? ''),
+  };
+  final short = date.weekday == DateTime.friday
+      ? <String>[]
+      : shortUnitsOn(date, roster);
+  return buildTodayStatusText(
+    date: date,
+    dayRecords: dayRecs,
+    jokers: js,
+    shortUnits: short,
+    nameOf: appName,
+  );
+}
+
+/// v17: اختيار نوع سريع (ضغطة طويلة على اسم) — بيفتح نفس شاشة التسجيل متظبطة.
+Future<String?> pickQuickRecordType(BuildContext context, String name) {
+  return showModalBottomSheet<String>(
+    context: context,
+    backgroundColor: const Color(0xFF1E293B),
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+    ),
+    builder: (c) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
+            child: Text('$name — النهارده',
+                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+          ),
+          for (final t in const ['اعتيادي', 'عارضة', 'مرضي', 'غياب', 'تكليف'])
+            ListTile(
+              leading: Icon(
+                  t == 'تكليف' ? Icons.swap_horiz_rounded : Icons.event_busy_rounded,
+                  color: t == 'تكليف' ? Colors.amber : Colors.redAccent),
+              title: Text(t == 'تكليف' ? 'تكليف النهارده' : 'إجازة النهارده: $t'),
+              onTap: () => Navigator.pop(c, t),
+            ),
+          const SizedBox(height: 8),
+        ],
+      ),
+    ),
+  );
+}
+
 const List<String> kCalWeekHeads = [
   'سبت',
   'أحد',
@@ -7904,6 +8223,252 @@ class DailyTab extends StatefulWidget {
 
 class _DailyTabState extends State<DailyTab> {
   DateTime selectedDate = DateTime.now();
+  // v17: الأقسام اللي بتتفتح وتتقفل (بتتفتكر)
+  bool _boardOpen = true;
+  bool _jokersOpen = true;
+  bool _nextOpen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    SharedPreferences.getInstance().then((p) {
+      if (!mounted) return;
+      setState(() {
+        _boardOpen = p.getBool('a2r_v17_board_open') ?? true;
+        _jokersOpen = p.getBool('a2r_v17_jokers_open') ?? true;
+        _nextOpen = p.getBool('a2r_v17_next_open') ?? false;
+      });
+    });
+  }
+
+  Future<void> _saveOpen(String key, bool v) async {
+    final p = await SharedPreferences.getInstance();
+    await p.setBool(key, v);
+  }
+
+  /// v17: ضغطة طويلة على اسم ← نوع سريع ← نفس شاشة التسجيل متظبطة (نفس الحفظ بالظبط).
+  Future<void> quickRecord(Employee emp) async {
+    final t = await pickQuickRecordType(context, appName(emp.name));
+    if (t == null || !mounted) return;
+    final now = DateTime.now();
+    setState(() => selectedDate = DateTime(now.year, now.month, now.day));
+    await _openAddDialog(presetEmp: emp, presetType: t);
+  }
+
+  Employee? _empByName(String name) {
+    final m = widget.employees.where((e) => samePerson(e.name, name));
+    return m.isEmpty ? null : m.first;
+  }
+
+  Future<void> _shareTodayStatus() async {
+    final text = todayStatusTextFor(
+      date: selectedDate,
+      employees: widget.employees,
+      records: widget.records,
+      jokerNames: widget.jokerNames,
+      weeklyJokers: widget.weeklyJokers,
+      rotationSwapped: widget.rotationSwapped,
+    );
+    await shareTextToWhatsApp(text);
+    widget.onNotify('اتنسخت حالة النهارده — اختار واتساب من القايمة 📋');
+  }
+
+  Widget _sectionHead(String title, bool open, VoidCallback onTap,
+      {Widget? trailing}) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Row(
+          children: [
+            Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                color: Colors.white54, size: 20),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(title,
+                  style: const TextStyle(
+                      fontWeight: FontWeight.bold, fontSize: 14)),
+            ),
+            if (trailing != null) trailing,
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// v17: لوحة الوحدات النهارده — خانة لكل وحدة بلون حالتها.
+  Widget _unitBoard(Map<String, List<Map<String, String>>> roster,
+      List<DailyRecord> dayRecords) {
+    final tiles = <Widget>[];
+    for (final unit in uiUnitNames) {
+      final isOff = currentRules.unitClosedOn(unit, selectedDate) ||
+          selectedDate.weekday == DateTime.friday;
+      final req = isOff ? 0 : currentRules.requiredIn(unit);
+      final members = roster[unit] ?? [];
+      final st = unitBoardState(
+          closed: isOff, present: members.length, req: req, members: members);
+      final fg = st == 'closed'
+          ? Colors.white54
+          : st == 'short'
+              ? Colors.redAccent
+              : st == 'cover'
+                  ? Colors.amber
+                  : const Color(0xFF22C55E);
+      final away = dayRecords
+          .where((r) =>
+              isLeaveType(r.type) && matchUnitKeyGlobal(r.unit) == unit)
+          .map((r) => shortName(r.employeeName))
+          .toList();
+      tiles.add(InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => _openUnitRosterSheet(unit, req, isOff, members),
+        child: Container(
+          width: 104,
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: fg.withOpacity(0.14),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: fg.withOpacity(0.6)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(unit,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      fontSize: 12, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 2),
+              Text(
+                st == 'closed'
+                    ? 'مقفولة'
+                    : st == 'short'
+                        ? 'ناقصة ${members.length}/$req'
+                        : st == 'cover'
+                            ? 'فيها تغطية ${members.length}/$req'
+                            : 'كاملة ${members.length}/$req',
+                style: TextStyle(
+                    fontSize: 11, fontWeight: FontWeight.bold, color: fg),
+              ),
+              if (away.isNotEmpty)
+                Text('إجازة: ${away.join('، ')}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 10, color: Colors.white60)),
+            ],
+          ),
+        ),
+      ));
+    }
+    Widget dot(Color c, String t) => Row(mainAxisSize: MainAxisSize.min, children: [
+          Container(
+              width: 10,
+              height: 10,
+              decoration: BoxDecoration(color: c, shape: BoxShape.circle)),
+          const SizedBox(width: 4),
+          Text(t, style: const TextStyle(fontSize: 10, color: Colors.white60)),
+        ]);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(spacing: 8, runSpacing: 8, children: tiles),
+        const SizedBox(height: 6),
+        Wrap(spacing: 10, runSpacing: 4, children: [
+          dot(const Color(0xFF22C55E), 'كاملة'),
+          dot(Colors.amber, 'فيها حد بيغطي'),
+          dot(Colors.redAccent, 'ناقصة'),
+          dot(Colors.white54, 'مقفولة'),
+        ]),
+      ],
+    );
+  }
+
+  /// v17: شريط الجواكر — كل جوكر النهارده فاضي/بيغطي/مكلّف/إجازة.
+  Widget _jokerStrip(Map<String, List<Map<String, String>>> roster,
+      List<DailyRecord> dayRecords) {
+    final jm = jokerSheetDayMapFor(
+      date: selectedDate,
+      employees: widget.employees,
+      records: widget.records,
+      jokerNames: widget.jokerNames,
+      weeklyJokers: widget.weeklyJokers,
+      rotationSwapped: widget.rotationSwapped,
+    );
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (final j in widget.jokerNames)
+          Builder(builder: (_) {
+            final st = jokerStripStatusFor(
+                joker: j,
+                dayRecords: dayRecords,
+                roster: roster,
+                sheetVal: jm[j] ?? '');
+            final c = st.kind == 'leave'
+                ? Colors.redAccent
+                : st.kind == 'cover'
+                    ? Colors.amber
+                    : st.kind == 'task'
+                        ? Colors.orangeAccent
+                        : Colors.white60;
+            final emp = _empByName(j);
+            return InkWell(
+              borderRadius: BorderRadius.circular(10),
+              onTap: emp == null ? null : () => quickRecord(emp),
+              onLongPress: emp == null ? null : () => quickRecord(emp),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: c.withOpacity(0.14),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: c.withOpacity(0.6)),
+                ),
+                child: Text('${appName(j)}: ${st.label}',
+                    style: TextStyle(
+                        fontSize: 12, fontWeight: FontWeight.bold, color: c)),
+              ),
+            );
+          }),
+      ],
+    );
+  }
+
+  /// v17: الأيام الجاية (٧ أيام) — مين إجازة أو متكلّف.
+  Widget _upcoming() {
+    final up = upcomingLeaves(widget.records, DateTime.now());
+    if (up.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.only(bottom: 6),
+        child: Text('مفيش إجازات ولا تكليفات في الـ ٧ أيام الجاية',
+            style: TextStyle(fontSize: 12, color: Colors.white54)),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final e in up.entries) ...[
+          Builder(builder: (_) {
+            final dt = DateTime.parse(e.key);
+            return Padding(
+              padding: const EdgeInsets.only(top: 4, bottom: 2),
+              child: Text('${weekdayName(dt)} ${formatArabicDate(dt)}',
+                  style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFF22C55E))),
+            );
+          }),
+          for (final r in e.value)
+            Text(
+              '• ${appName(r.employeeName)} (${r.unit}) — ${r.type}${r.coveredBy.isNotEmpty ? ' ← ${appName(r.coveredBy)}' : ''}',
+              style: const TextStyle(fontSize: 12),
+            ),
+        ],
+      ],
+    );
+  }
 
   DayMark _markFor(DateTime d) => dayMarkFor(
         date: d,
@@ -9079,17 +9644,98 @@ class _DailyTabState extends State<DailyTab> {
               ),
             ),
           Expanded(
-            child: dayRecords.isEmpty
-                ? const Center(
-                    child: Text(
-                      'لا توجد إجازات أو حالات مسجلة في هذا اليوم',
-                      style: TextStyle(color: Colors.white54),
-                    ),
-                  )
-                : ListView.builder(
+            child: ListView.builder(
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 90),
-                    itemCount: dayRecords.length,
-                    itemBuilder: (_, i) {
+                    itemCount: dayRecords.length + 4,
+                    itemBuilder: (_, i0) {
+                      // v17: أول ٣ عناصر = لوحة الوحدات، الجواكر، الأيام الجاية
+                      if (i0 == 0) {
+                        return Card(
+                          color: const Color(0xFF1E293B),
+                          margin: const EdgeInsets.only(bottom: 10),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16)),
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                _sectionHead('لوحة الوحدات', _boardOpen, () {
+                                  setState(() => _boardOpen = !_boardOpen);
+                                  _saveOpen('a2r_v17_board_open', _boardOpen);
+                                },
+                                    trailing: TextButton.icon(
+                                      onPressed: _shareTodayStatus,
+                                      icon: const Icon(Icons.share_rounded,
+                                          size: 16, color: Color(0xFF22C55E)),
+                                      label: const Text('حالة النهارده واتساب',
+                                          style: TextStyle(fontSize: 11)),
+                                    )),
+                                if (_boardOpen) _unitBoard(unitRoster, dayRecords),
+                              ],
+                            ),
+                          ),
+                        );
+                      }
+                      if (i0 == 1) {
+                        if (widget.jokerNames.isEmpty ||
+                            selectedDate.weekday == DateTime.friday) {
+                          return const SizedBox.shrink();
+                        }
+                        return Card(
+                          color: const Color(0xFF1E293B),
+                          margin: const EdgeInsets.only(bottom: 10),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16)),
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                _sectionHead('الجواكر', _jokersOpen, () {
+                                  setState(() => _jokersOpen = !_jokersOpen);
+                                  _saveOpen('a2r_v17_jokers_open', _jokersOpen);
+                                }),
+                                if (_jokersOpen) _jokerStrip(unitRoster, dayRecords),
+                              ],
+                            ),
+                          ),
+                        );
+                      }
+                      if (i0 == 2) {
+                        return Card(
+                          color: const Color(0xFF1E293B),
+                          margin: const EdgeInsets.only(bottom: 10),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16)),
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                _sectionHead('الأيام الجاية (٧ أيام)', _nextOpen, () {
+                                  setState(() => _nextOpen = !_nextOpen);
+                                  _saveOpen('a2r_v17_next_open', _nextOpen);
+                                }),
+                                if (_nextOpen) _upcoming(),
+                              ],
+                            ),
+                          ),
+                        );
+                      }
+                      if (i0 == 3) {
+                        if (dayRecords.isNotEmpty) return const SizedBox.shrink();
+                        return const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 24),
+                          child: Center(
+                            child: Text(
+                              'لا توجد إجازات أو حالات مسجلة في هذا اليوم',
+                              style: TextStyle(color: Colors.white54),
+                            ),
+                          ),
+                        );
+                      }
+                      final i = i0 - 4;
                       final r = dayRecords[i];
                       return Card(
                         color: const Color(0xFF1E293B),
@@ -9104,6 +9750,11 @@ class _DailyTabState extends State<DailyTab> {
                             '${r.unit} • ${r.type}${r.coveredBy.isNotEmpty ? ' • تغطية: ${appName(r.coveredBy)}' : ''}${r.notes.isNotEmpty ? '\n${r.notes}' : ''}',
                           ),
                           onTap: () => _openAddDialog(editing: r),
+                          onLongPress: () {
+                            final e = widget.employees
+                                .where((x) => x.id == r.employeeId);
+                            if (e.isNotEmpty) quickRecord(e.first); // v17
+                          },
                           leading: const Icon(Icons.edit_note_rounded,
                               color: Colors.white38),
                           trailing: IconButton(
@@ -9504,8 +10155,121 @@ class _WeeklyTabState extends State<WeeklyTab> {
     return data;
   }
 
+  // ---------- v17: فحص الأسبوع + عدّاد التغطية ----------
+  List<String> _weekIssues(Map<String, Map<String, String>> data) {
+    try {
+      return weekCheckIssues(
+        weekStart: weekStart,
+        week: data,
+        employees: widget.employees,
+        records: widget.records,
+        jokerNames: widget.jokerNames,
+        weeklyJokers: widget.weeklyJokers,
+        rotationSwapped: widget.rotationSwapped,
+      );
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// لو في مشاكل: نسأل قبل التصدير (مبنمنعش).
+  Future<bool> _okToExport(Map<String, Map<String, String>> data) async {
+    final issues = _weekIssues(data);
+    if (issues.isEmpty || !mounted) return true;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1E293B),
+        title: const Text('فيه مشاكل في الأسبوع — تصدّر برضو؟',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: Text('⚠️ ${issues.join('\n⚠️ ')}',
+                style: const TextStyle(fontSize: 13)),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('ارجع أظبط')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('صدّر برضو')),
+        ],
+      ),
+    );
+    return go == true;
+  }
+
+  Widget _coverageCounter() {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final maps = <String, Map<String, String>>{};
+    for (var d = DateTime(today.year, today.month, 1);
+        !d.isAfter(today);
+        d = d.add(const Duration(days: 1))) {
+      if (d.weekday == DateTime.friday) continue;
+      try {
+        maps[formatDateIso(d)] = jokerSheetDayMapFor(
+          date: d,
+          employees: widget.employees,
+          records: widget.records,
+          jokerNames: widget.jokerNames,
+          weeklyJokers: widget.weeklyJokers,
+          rotationSwapped: widget.rotationSwapped,
+        );
+      } catch (_) {}
+    }
+    final counts = coverageCounts(
+        dayMaps: maps, records: widget.records, jokerNames: widget.jokerNames);
+    final list = counts.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final mx = list.isEmpty ? 0 : list.first.value;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('من أول ${arabicMonths[today.month - 1]} لحد النهارده',
+              style: const TextStyle(fontSize: 11, color: Colors.white54)),
+          const SizedBox(height: 6),
+          for (final e in list)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Row(
+                children: [
+                  SizedBox(
+                      width: 110,
+                      child: Text(appName(e.key),
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12))),
+                  Expanded(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(6),
+                      child: LinearProgressIndicator(
+                        value: mx == 0 ? 0 : e.value / mx,
+                        minHeight: 8,
+                        backgroundColor: Colors.white12,
+                        color: Colors.amber,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text('${e.value} يوم',
+                      style: const TextStyle(
+                          fontSize: 12, fontWeight: FontWeight.bold)),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _exportOperationalSheet() async {
     final data = _getOrBuildWeek();
+    if (!await _okToExport(data)) return; // v17
     // v8: شيت التشغيل = شيت الجواكر للشركة بالظبط + بعده باقي الجواكر (المؤقت واللي ظاهرين)
     final templateBytes = await loadTemplateBytes('جوكر.xlsx', 'assets/joker.xlsx');
     final bytes = buildOperationalSheetBytes(
@@ -9556,6 +10320,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
 
   Future<void> _exportCompanyJokersSheet() async {
     final data = _getOrBuildWeek();
+    if (!await _okToExport(data)) return; // v17
     final templateBytes =
         await loadTemplateBytes('جوكر.xlsx', 'assets/joker.xlsx');
     final sheetJokers = companySheetJokers(widget.jokerNames, currentRules,
@@ -10004,6 +10769,41 @@ class _WeeklyTabState extends State<WeeklyTab> {
               ],
             ),
             const SizedBox(height: 14),
+            // v17: فحص الأسبوع (للعلم بس — مبيمنعش التصدير)
+            Builder(builder: (_) {
+              final issues = _weekIssues(data);
+              final ok = issues.isEmpty;
+              final c = ok ? const Color(0xFF22C55E) : Colors.amber;
+              return Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: c.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: c.withOpacity(0.7)),
+                ),
+                child: Text(
+                  ok
+                      ? '✅ فحص الأسبوع: مفيش مشاكل'
+                      : 'فحص الأسبوع (${issues.length}):\n⚠️ ${issues.join('\n⚠️ ')}',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              );
+            }),
+            if (widget.jokerNames.isNotEmpty)
+              Card(
+                color: const Color(0xFF1E293B),
+                margin: const EdgeInsets.only(bottom: 12),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16)),
+                child: ExpansionTile(
+                  leading: const Icon(Icons.bar_chart_rounded,
+                      color: Colors.amber),
+                  title: const Text('عدّاد التغطية (الشهر ده)',
+                      style: TextStyle(fontWeight: FontWeight.bold)),
+                  children: [Builder(builder: (_) => _coverageCounter())],
+                ),
+              ),
             ...List.generate(6, (d) {
               final dt = weekStart.add(Duration(days: d));
               final dayMap = data['$d'] ?? {};
@@ -10728,6 +11528,7 @@ class TeamTab extends StatefulWidget {
   final Future<void> Function()? onTeamTemplate;
   final Future<void> Function()? onOpenSettings;
   final void Function(String, {bool isError}) onNotify;
+  final Future<void> Function(Employee)? onQuickLeave; // v17
 
   const TeamTab({
     super.key,
@@ -10746,6 +11547,7 @@ class TeamTab extends StatefulWidget {
     this.onTeamTemplate,
     this.onOpenSettings,
     required this.onNotify,
+    this.onQuickLeave,
   });
 
   @override
@@ -11150,6 +11952,9 @@ class _TeamTabState extends State<TeamTab> {
           }),
           isThreeLine: true,
           onTap: () => _openEditEmployee(context, emp: e),
+          onLongPress: widget.onQuickLeave == null || e.role == 'مشرف'
+              ? null
+              : () => widget.onQuickLeave!(e), // v17
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
