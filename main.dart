@@ -1035,9 +1035,18 @@ Future<void> openSpreadsheetFile(
 // ==================== صورة الشيت (نفس شكل قالب الشركة) ====================
 /// بيرسم الجدول كصورة PNG مقصوصة على قد البيانات بس، من نفس البيانات
 /// اللي رايحة للإكسل. العمود الأول على اليمين (RTL) زي الشيت.
+/// v16: جوكر مش بيغطّي (في وحدته / احتياطي): اسم الوحدة عادي من غير «تغطية» — خانته بلون مختلف في الصور بس (الإكسل زي ما هو).
+const Color kIdleJokerColor = Color(0xFFBFBFBF);
+bool jokerIdleCell(String v) {
+  final t = v.trim();
+  if (t.isEmpty || t == 'إجازة' || t == appSettings.leaveWord) return false;
+  return !t.contains('(');
+}
+
 Future<List<int>> renderTableImagePng({
   required List<String> headers,
   required List<List<String>> rows,
+  bool Function(int col, String text)? mark,
 }) async {
   const double scale = 2.0;
   const double pad = 14;
@@ -1100,14 +1109,16 @@ Future<List<int>> renderTableImagePng({
       final left = right - widths[c];
       final rect = Rect.fromLTRB(left, top, right, top + rowH);
       final isHeader = r == 0;
-      final bg = isHeader
-          ? headerBg
-          : ((r - 1) % 2 == 0 ? stripeBg : Colors.white);
-      canvas.drawRect(rect, Paint()..color = bg);
-      canvas.drawRect(rect, borderPaint);
       final text = isHeader
           ? headers[c]
           : (c < rows[r - 1].length ? rows[r - 1][c] : '');
+      final bg = isHeader
+          ? headerBg
+          : (mark != null && mark(c, text))
+              ? kIdleJokerColor
+              : ((r - 1) % 2 == 0 ? stripeBg : Colors.white);
+      canvas.drawRect(rect, Paint()..color = bg);
+      canvas.drawRect(rect, borderPaint);
       final tp = makePainter(text, isHeader ? Colors.white : Colors.black);
       tp.paint(
         canvas,
@@ -1180,9 +1191,11 @@ Future<String?> saveSheetImage({
   required String xlsxFileName,
   required List<String> headers,
   required List<List<String>> rows,
+  bool Function(int col, String text)? mark,
 }) async {
   try {
-    final png = await renderTableImagePng(headers: headers, rows: rows);
+    final png =
+        await renderTableImagePng(headers: headers, rows: rows, mark: mark);
     final now = DateTime.now();
     String two(int v) => v.toString().padLeft(2, '0');
     final imgName = xlsxFileName.replaceAll(RegExp(r'\.xlsx$'),
@@ -4632,7 +4645,10 @@ Map<String, String> buildSmartDayJokerMap({
     if (foundTask.isNotEmpty) {
       final tRec = foundTask.first;
       final u = matchUnitKeyGlobal(tRec.unit) ?? tRec.unit;
-      final sub = tRec.penaltyReason.isNotEmpty ? tRec.penaltyReason : 'تغطية';
+      // v16: التكليف مكان حد إجازة = «تغطية»
+      final sub = (tRec.penaltyReason.isEmpty || unitHasLeave(u))
+          ? 'تغطية'
+          : tRec.penaltyReason;
       return '$u ($sub)';
     }
     // 3. لو الفرد متسجل تغطية لحد في اليومية
@@ -9530,6 +9546,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
           for (final n in opNames) data['$d']?[n] ?? '',
         ];
       }),
+      mark: (c, t) => c >= 3 && jokerIdleCell(t), // v16
     );
     if (mounted) {
       await showExportedFileSheet(context, file.path, fileName,
@@ -9574,6 +9591,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
           for (final n in imgNames) data['$d']?[n] ?? '',
         ];
       }),
+      mark: (c, t) => c >= 3 && jokerIdleCell(t), // v16
     );
     if (mounted) {
       await showExportedFileSheet(context, file.path, fileName,
