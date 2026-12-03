@@ -3809,7 +3809,22 @@ List<String> orderedUnits(List<String> list, [TeamRules? rules]) {
 }
 
 /// الوحدات في شاشات التطبيق (بالترتيب اللي المستخدم اختاره).
-List<String> get uiUnitNames => orderedUnits(baseUnitNames);
+/// v16: نفس ترتيب شاشة «الوحدات والمحافظة» بالظبط (حتى لو لسه ماسحبتش ترتيب).
+List<String> get uiUnitNames {
+  final ref = orderedUnits(allUnitOptions(currentRules, _knownEmployees));
+  int idx(String u) {
+    final n = normalizeAr(u);
+    final i = ref.indexWhere((x) => normalizeAr(x) == n);
+    return i < 0 ? 1 << 20 : i;
+  }
+
+  final indexed = baseUnitNames.asMap().entries.toList()
+    ..sort((a, b) {
+      final c = idx(a.value).compareTo(idx(b.value));
+      return c != 0 ? c : a.key.compareTo(b.key);
+    });
+  return indexed.map((e) => e.value).toList();
+}
 
 /// تغيير اسم وحدة جوه نص: الاسم نفسه، «الاسم (تغطية)»، «وحدة مرور الاسم»، «تناوب أ/ب».
 /// أي نص تاني بيفضل زي ما هو. بيرجع نفس النص لو مفيش تغيير.
@@ -4915,6 +4930,7 @@ void markStrengthCover({
   required List<Employee> employees,
   required List<DailyRecord> dayRecs,
   required TeamRules rules,
+  Set<String> keep = const <String>{},
 }) {
   if (dt.weekday == DateTime.friday) return;
   Employee? empOf(String n) {
@@ -4939,7 +4955,22 @@ void markStrengthCover({
         sameShort(r.employeeName, e.name));
     if (recs.any((r) => isLeaveType(r.type))) continue;
     var uk = matchUnitKeyGlobal(e.unit);
-    if (rules.staffUnitClosedOn(e.unit, dt)) {
+    // v16: «ربط عام» — بياخد مكان زميله وقت إجازته (نفس اللوحة بالظبط)
+    String? linkUk;
+    for (final lr in rules.custom.where(
+        (x) => x.enabled && x.isComplete && x.type == kRuleLinkAny)) {
+      if (!sameShort(lr.person, e.name)) continue;
+      final lv = dayRecs.where((x) =>
+          sameShort(x.employeeName, lr.person2) &&
+          isLeaveType(x.type) &&
+          x.coveredBy.trim().isEmpty);
+      if (lv.isEmpty) continue;
+      linkUk = matchUnitKeyGlobal(lv.first.unit);
+      if (linkUk != null) break;
+    }
+    if (linkUk != null) {
+      uk = linkUk;
+    } else if (rules.staffUnitClosedOn(e.unit, dt)) {
       uk = matchUnitKeyGlobal(rules.closureMoveToFor(e.unit)) ?? uk;
     }
     final task = recs.where((r) => r.type == 'تكليف').firstOrNull;
@@ -4975,10 +5006,68 @@ void markStrengthCover({
     var need = req - (basics[uk] ?? 0) - (covered[uk] ?? 0);
     for (final j in list) {
       if (need <= 0) break;
-      dayMap[j] = '${dayMap[j]!.trim()} (تغطية)';
+      // v16: خانة معدّلة بإيدك تفضل زي ما هي (بس بتتحسب من العدد)
+      if (!keep.contains(j)) dayMap[j] = '${dayMap[j]!.trim()} (تغطية)';
       need--;
     }
   });
+}
+
+/// v16: نفس قاعدة v14 على خريطة يوم محفوظة (الأسبوع اللي اتحفظ قبل v14 أو من غير تحديث):
+/// نسخة جديدة — الجوكر اللي بيكمّل عدد الوحدة يبقى «الوحدة (تغطية)»، والخانات اليدوية [keep] زي ما هي.
+Map<String, String> withStrengthCover(
+  Map<String, String> map, {
+  required DateTime dt,
+  required List<String> jokerNames,
+  required List<Employee> employees,
+  required List<DailyRecord> records,
+  Set<String> keep = const <String>{},
+  TeamRules? rules,
+}) {
+  final out = Map<String, String>.from(map);
+  final iso = formatDateIso(dt);
+  markStrengthCover(
+      dayMap: out,
+      dt: dt,
+      jokerNames: jokerNames,
+      employees: employees,
+      dayRecs: records.where((r) => r.date == iso).toList(),
+      rules: rules ?? currentRules,
+      keep: keep);
+  return out;
+}
+
+/// v16: الخانات اليدوية ليوم [day] من أسبوع محفوظ (أسماء الجواكر).
+Set<String> manualNamesOfDay(Map<String, Map<String, String>>? week, int day) {
+  final out = <String>{};
+  for (final m in manualCellsOf(week)) {
+    final i = m.indexOf('|');
+    if (i > 0 && m.substring(0, i) == '$day') out.add(m.substring(i + 1));
+  }
+  return out;
+}
+
+/// v16: أسبوع محفوظ بعد قاعدة «تغطية» لكل يوم (للعرض والشيتات والواتساب) — من غير ما يتغير المحفوظ.
+Map<String, Map<String, String>> weekWithStrengthCover(
+  Map<String, Map<String, String>> week, {
+  required DateTime weekStart,
+  required List<String> jokerNames,
+  required List<Employee> employees,
+  required List<DailyRecord> records,
+}) {
+  final out = <String, Map<String, String>>{};
+  week.forEach((k, v) => out[k] = Map<String, String>.from(v));
+  for (var d = 0; d < 6; d++) {
+    final m = week['$d'];
+    if (m == null) continue;
+    out['$d'] = withStrengthCover(m,
+        dt: weekStart.add(Duration(days: d)),
+        jokerNames: jokerNames,
+        employees: employees,
+        records: records,
+        keep: manualNamesOfDay(week, d));
+  }
+  return out;
 }
 
 
@@ -5965,8 +6054,15 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     final idx = d.difference(sat).inDays;
     final Map<String, String>? saved =
         (idx >= 0 && idx < 6) ? (weeklyJokers[wk]?['$idx']) : null;
-    return saved ??
-        buildSmartDayJokerMap(
+    if (saved != null) {
+      return withStrengthCover(saved,
+          dt: d,
+          jokerNames: activeJokerNames,
+          employees: employees,
+          records: records,
+          keep: manualNamesOfDay(weeklyJokers[wk], idx));
+    }
+    return buildSmartDayJokerMap(
           dt: d,
           jokerNames: activeJokerNames,
           employees: employees,
@@ -7181,7 +7277,12 @@ Map<String, String> jokerSheetDayMapFor({
           dayIdx < 6 &&
           weeklyJokers.containsKey(wkKey) &&
           weeklyJokers[wkKey]?['$dayIdx'] != null)
-      ? weeklyJokers[wkKey]!['$dayIdx']!
+      ? withStrengthCover(weeklyJokers[wkKey]!['$dayIdx']!,
+          dt: date,
+          jokerNames: jokerNames,
+          employees: employees,
+          records: records,
+          keep: manualNamesOfDay(weeklyJokers[wkKey], dayIdx))
       : buildSmartDayJokerMap(
           dt: date,
           jokerNames: jokerNames,
@@ -7233,7 +7334,12 @@ Map<String, List<Map<String, String>>> computeUnitRoster({
     final Map<String, String> jokerSheetDayMap =
         (dayIdx >= 0 && dayIdx < 6 && weeklyJokers.containsKey(wkKey) &&
                 weeklyJokers[wkKey]?['$dayIdx'] != null)
-            ? weeklyJokers[wkKey]!['$dayIdx']!
+            ? withStrengthCover(weeklyJokers[wkKey]!['$dayIdx']!,
+                dt: selectedDate,
+                jokerNames: jokerNames,
+                employees: employees,
+                records: records,
+                keep: manualNamesOfDay(weeklyJokers[wkKey], dayIdx))
             : buildSmartDayJokerMap(
                 dt: selectedDate,
                 jokerNames: jokerNames,
@@ -7787,6 +7893,7 @@ JokerStripStatus jokerStripStatusFor({
   required List<DailyRecord> dayRecords,
   required Map<String, List<Map<String, String>>> roster,
   String sheetVal = '',
+  Employee? emp,
 }) {
   final n = normalizeAr(shortName(joker));
   for (final r in dayRecords) {
@@ -7810,6 +7917,13 @@ JokerStripStatus jokerStripStatusFor({
       }
       if (tag.startsWith('تكليف') || tag.contains(':')) {
         return JokerStripStatus('task', 'مكلّف ${e.key}');
+      }
+      // v16: أساسي (مش جوكر) ظاهر في جدول الجواكر وقاعد في وحدته = من عدد الوحدة مش فاضي
+      if (emp != null &&
+          emp.role != 'مشرف' &&
+          !isJokerRole(emp.role) &&
+          matchUnitKeyGlobal(emp.unit) == e.key) {
+        return JokerStripStatus('home', 'في وحدته — ${e.key}');
       }
       return JokerStripStatus('idle', 'فاضي — ${e.key}');
     }
@@ -8548,25 +8662,33 @@ class _DailyTabState extends State<DailyTab> {
       weeklyJokers: widget.weeklyJokers,
       rotationSwapped: widget.rotationSwapped,
     );
-    return Wrap(
+    // v16: الجواكر الأول، وبعدهم «جواكر مؤقتين» تحت عنوان صغير
+    final temps = tempJokerNames(widget.employees);
+    bool isTemp(String j) => temps.any((t) => sameShort(t, j));
+    final regular = widget.jokerNames.where((j) => !isTemp(j)).toList();
+    final temp = widget.jokerNames.where(isTemp).toList();
+    Widget chips(List<String> names) => Wrap(
       spacing: 6,
       runSpacing: 6,
       children: [
-        for (final j in widget.jokerNames)
+        for (final j in names)
           Builder(builder: (_) {
+            final emp = _empByName(j);
             final st = jokerStripStatusFor(
                 joker: j,
                 dayRecords: dayRecords,
                 roster: roster,
-                sheetVal: jm[j] ?? '');
+                sheetVal: jm[j] ?? '',
+                emp: emp);
             final c = st.kind == 'leave'
                 ? kcRed
                 : st.kind == 'cover'
                     ? kcAmber
                     : st.kind == 'task'
                         ? kcOrange
-                        : kcT60;
-            final emp = _empByName(j);
+                        : st.kind == 'home'
+                            ? kcOk
+                            : kcT60;
             return InkWell(
               borderRadius: BorderRadius.circular(10),
               onTap: emp == null ? null : () => quickRecord(emp),
@@ -8584,6 +8706,20 @@ class _DailyTabState extends State<DailyTab> {
               ),
             );
           }),
+      ],
+    );
+    if (temp.isEmpty) return chips(regular);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (regular.isNotEmpty) chips(regular),
+        Padding(
+          padding: EdgeInsets.only(top: regular.isEmpty ? 0 : 10, bottom: 6),
+          child: Text('جواكر مؤقتين',
+              style: TextStyle(
+                  fontSize: 12, fontWeight: FontWeight.bold, color: kcT60)),
+        ),
+        chips(temp),
       ],
     );
   }
@@ -8950,16 +9086,14 @@ class _DailyTabState extends State<DailyTab> {
       }
     }
     if (selectedDate.weekday != DateTime.friday && widget.jokerNames.isNotEmpty) {
-      final sat = getNearestSaturday(selectedDate);
-      final idx = selectedDate.difference(sat).inDays;
-      final jm = widget.weeklyJokers[formatDateIso(sat)]?['$idx'] ??
-          buildSmartDayJokerMap(
-            dt: selectedDate,
-            jokerNames: widget.jokerNames,
-            employees: widget.employees,
-            records: widget.records,
-            rotationSwapped: widget.rotationSwapped,
-          );
+      final jm = jokerSheetDayMapFor(
+        date: selectedDate,
+        employees: widget.employees,
+        records: widget.records,
+        jokerNames: widget.jokerNames,
+        weeklyJokers: widget.weeklyJokers,
+        rotationSwapped: widget.rotationSwapped,
+      );
       final lines = widget.jokerNames
           .where((n) => (jm[n] ?? '').trim().isNotEmpty)
           .map((n) => '▫️ $n: *${jm[n]}*')
@@ -9704,69 +9838,7 @@ class _DailyTabState extends State<DailyTab> {
               ],
             ),
           ),
-          // لوحة قوة الوحدات اليومية (Headcount Dashboard)
-          SizedBox(
-            height: 54,
-            child: ListView.separated(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-              scrollDirection: Axis.horizontal,
-              itemCount: uiUnitNames.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (_, i) {
-                final unit = uiUnitNames[i];
-                final isOff = currentRules.unitClosedOn(unit, selectedDate);
-                final req = isOff ? 0 : currentRules.requiredIn(unit);
-                final members = unitRoster[unit] ?? [];
-                final present = members.length;
-                final isOk = present >= req;
-                final bg = isOff
-                    ? kcInfo.withOpacity(0.15)
-                    : isOk
-                        ? kcOk.withOpacity(0.15)
-                        : kcRed.withOpacity(0.18);
-                final fg = isOff
-                    ? kcInfo
-                    : isOk
-                        ? kcOk
-                        : kcRed;
-                return InkWell(
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: () => _openUnitRosterSheet(unit, req, isOff, members),
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: bg,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: fg.withOpacity(0.5)),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          unit,
-                          style: const TextStyle(
-                              fontSize: 12, fontWeight: FontWeight.bold),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          isOff
-                              ? 'إجازة'
-                              : currentRules.isOn(kBHeadcount)
-                                  ? '$present/$req'
-                                  : '$present',
-                          style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                              color: fg),
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
+          // v16: شريط الوحدات اللي فوق اتشال (طلب أحمد) — «لوحة الوحدات» تحت فيها نفس الأرقام
           for (final cm in currentRules.closureRules().where((x) =>
               selectedDate.weekday ==
               (x['closureWeekday'] is int
@@ -10128,6 +10200,17 @@ class _WeeklyTabState extends State<WeeklyTab> {
     return _generateSmartWeek();
   }
 
+  /// v16: الأسبوع للعرض/الشيتات/الواتساب — المحفوظ + قاعدة «تغطية» (v14)، والخانات اليدوية زي ما هي.
+  Map<String, Map<String, String>> _weekForOutput() {
+    final saved = widget.weeklyJokers[weekKey];
+    if (saved == null) return _generateSmartWeek();
+    return weekWithStrengthCover(saved,
+        weekStart: weekStart,
+        jokerNames: widget.jokerNames,
+        employees: widget.employees,
+        records: widget.records);
+  }
+
   List<SupervisorMove> _getOrBuildSupervisorWeek() {
     if (widget.weeklySupervisors.containsKey(weekKey) &&
         widget.weeklySupervisors[weekKey]!.length == 6) {
@@ -10322,7 +10405,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
     final endDt = weekStart.add(const Duration(days: 5));
     final sb = StringBuffer();
     if (!showSupervisorSection) {
-      final data = _getOrBuildWeek();
+      final data = _weekForOutput();
       sb.writeln(
           '🗓️ *جدول توزيع الجواكر الأسبوعي*\nمن ${formatArabicDate(weekStart)} إلى ${formatArabicDate(endDt)}');
       sb.writeln('━━━━━━━━━━━━━━━━');
@@ -10486,7 +10569,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
   }
 
   Future<void> _exportOperationalSheet() async {
-    final data = _getOrBuildWeek();
+    final data = _weekForOutput();
     if (!await _okToExport(data)) return; // v17
     // v8: شيت التشغيل = شيت الجواكر للشركة بالظبط + بعده باقي الجواكر (المؤقت واللي ظاهرين)
     final templateBytes = await loadTemplateBytes('جوكر.xlsx', 'assets/joker.xlsx');
@@ -10537,7 +10620,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
   }
 
   Future<void> _exportCompanyJokersSheet() async {
-    final data = _getOrBuildWeek();
+    final data = _weekForOutput();
     if (!await _okToExport(data)) return; // v17
     final templateBytes =
         await loadTemplateBytes('جوكر.xlsx', 'assets/joker.xlsx');
@@ -10867,7 +10950,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
 
   @override
   Widget build(BuildContext context) {
-    final data = _getOrBuildWeek();
+    final data = _weekForOutput();
     final supList = _getOrBuildSupervisorWeek();
     final supWarnings = _checkSupervisorRules(supList);
     final endDt = weekStart.add(const Duration(days: 5));
