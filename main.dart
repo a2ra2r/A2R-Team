@@ -7103,9 +7103,132 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     if (mounted) await showExportedFileSheet(context, f.path, name);
   }
 
-  Future<void> _openRules() async {
+  Future<void> _addRecord(DailyRecord r) async {
+      // منع التكرار: نفس الفرد ونفس اليوم ونفس النوع (وللتكليف نفس الوحدة)
+      final dup = records.any((e) =>
+          e.employeeId == r.employeeId &&
+          e.date == r.date &&
+          e.type == r.type &&
+          (r.type != 'تكليف' || e.unit == r.unit));
+      if (dup) {
+        _snack(
+            'مسجلة بالفعل: ${r.type} لـ ${appName(r.employeeName)} في هذا اليوم',
+            isError: true);
+        return;
+      }
+      _pushUndo('تسجيل ${r.type} لـ ${appName(r.employeeName)}');
+      setState(() {
+        records.insert(0, r);
+        final dt = DateTime.tryParse(r.date);
+        if (dt != null) _materializeWeek(dt);
+      });
+      await _saveAll();
+      final empMatch =
+          employees.where((e) => e.id == r.employeeId).toList();
+      if (empMatch.isNotEmpty && appSettings.overWarn) {
+        final emp = empMatch.first;
+        final yr = DateTime.tryParse(r.date)?.year ?? DateTime.now().year;
+        if (r.type == 'اعتيادي') {
+          final used = usedLeaveInYear(emp, records, 'اعتيادي', yr);
+          if (used > annualBalanceFor(emp, yr)) {
+            _snack(
+                'تنبيه: ${appName(emp.name)} تجاوز رصيد الاعتيادي ($used/${annualBalanceFor(emp, yr)})',
+                isError: true);
+            return;
+          }
+        } else if (r.type == 'عارضة') {
+          final used = usedLeaveInYear(emp, records, 'عارضة', yr);
+          if (used > casualBalanceFor(emp, yr)) {
+            _snack(
+                'تنبيه: ${appName(emp.name)} تجاوز رصيد العارضة ($used/${casualBalanceFor(emp, yr)})',
+                isError: true);
+            return;
+          }
+        }
+      }
+      final tw = notTogetherWarnings(r.date, records, currentRules);
+      if (tw.isNotEmpty) {
+        _snack('⚠️ ${tw.join(' — ')}', isError: true, undo: true);
+        return;
+      }
+      _snack('تم تسجيل ${r.type} لـ ${appName(r.employeeName)}',
+          undo: true);
+  }
+
+  Future<void> _addManyRecords(List<DailyRecord> list) async {
+      _pushUndo('تسجيل ${list.length} يوم ${list.first.type} لـ ${appName(list.first.employeeName)}');
+      setState(() {
+        records.insertAll(0, list.reversed);
+        final seen = <String>{};
+        for (final r in list) {
+          final dt = DateTime.tryParse(r.date);
+          if (dt == null) continue;
+          // كل يوم بيتحدث لوحده في جدول أسبوعه
+          if (seen.add(r.date)) _materializeWeek(dt);
+        }
+      });
+      await _saveAll();
+      final r0 = list.first;
+      final emp = employees.where((e) => e.id == r0.employeeId);
+      var warn = '';
+      if (emp.isNotEmpty && (r0.type == 'اعتيادي' || r0.type == 'عارضة')) {
+        final e = emp.first;
+        final yr = DateTime.tryParse(r0.date)?.year ?? DateTime.now().year;
+        final used = usedLeaveInYear(e, records, r0.type, yr);
+        final bal = r0.type == 'اعتيادي' ? annualBalanceFor(e, yr) : casualBalanceFor(e, yr);
+        if (used > bal) warn = ' — تنبيه: تجاوز الرصيد ($used/$bal)';
+      }
+      final tw = <String>{
+        for (final x in list) ...notTogetherWarnings(x.date, records, currentRules)
+      };
+      if (tw.isNotEmpty) warn += ' — ⚠️ ${tw.join(' / ')}';
+      _snack(
+          'تم تسجيل ${list.length} يوم ${r0.type} لـ ${appName(r0.employeeName)}$warn',
+          isError: warn.isNotEmpty,
+          undo: true);
+  }
+
+  Future<void> _updateRecord(String id, DailyRecord rec) async {
+      _pushUndo('تعديل سجل ${appName(rec.employeeName)}');
+      setState(() {
+        final idx = records.indexWhere((e) => e.id == id);
+        final oldDate = idx >= 0 ? records[idx].date : null;
+        if (idx >= 0) {
+          records[idx] = rec;
+        } else {
+          records.insert(0, rec);
+        }
+        for (final ds in {oldDate, rec.date}) {
+          final dt = ds == null ? null : DateTime.tryParse(ds);
+          if (dt != null) _materializeWeek(dt);
+        }
+      });
+      await _saveAll();
+      _snack('تم تعديل السجل', undo: true);
+  }
+
+  Future<void> _deleteRecord(String id) async {
+      final victim = records.where((e) => e.id == id).toList();
+      if (victim.isNotEmpty) {
+        _pushUndo('مسح ${victim.first.type} لـ ${appName(victim.first.employeeName)}');
+      }
+      setState(() {
+        final removed = records.where((e) => e.id == id).toList();
+        records.removeWhere((e) => e.id == id);
+        if (removed.isNotEmpty) {
+          final dt = DateTime.tryParse(removed.first.date);
+          if (dt != null) _materializeWeek(dt);
+        }
+      });
+      await _saveAll();
+      if (victim.isNotEmpty) _snack('تم مسح السجل', undo: true);
+  }
+
+  Future<void> _openRules({String? focusGroup, String? focusCardKey}) async {
     await Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => RulesScreen(
+        focusGroup: focusGroup,
+        focusCardKey: focusCardKey,
         rules: currentRules,
         peopleNames: employees
             .where((e) => e.role != 'مشرف')
@@ -7122,6 +7245,42 @@ class _MainHomeScreenState extends State<MainHomeScreen>
         },
       ),
     ));
+  }
+
+  /// v21: الملف الشخصي للموظف — كل حاجة عنه وقابلة للتعديل من مكان واحد.
+  Future<void> _openProfile(Employee e) async {
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => EmployeeProfileScreen(
+        employeeId: e.id,
+        employees: employees,
+        records: records,
+        jokerNames: activeJokerNames,
+        supervisorName: activeSupervisorName,
+        weeklyJokers: weeklyJokers,
+        weeklySupervisors: weeklySupervisors,
+        rotationSwapped: rotationSwapped,
+        onChanged: () async {
+          setState(() {});
+          await _saveAll();
+        },
+        onAddRecord: _addRecord,
+        onAddManyRecords: _addManyRecords,
+        onUpdateRecord: _updateRecord,
+        onDeleteRecord: _deleteRecord,
+        onUpdateJokers: (wk, data) async {
+          setState(() => weeklyJokers[wk] = data);
+          await _saveAll();
+        },
+        onUpdateSupervisors: (wk, list) async {
+          setState(() => weeklySupervisors[wk] = list);
+          await _saveAll();
+        },
+        onOpenRules: (group, cardKey) =>
+            _openRules(focusGroup: group, focusCardKey: cardKey),
+        onNotify: _snack,
+      ),
+    ));
+    if (mounted) setState(() {});
   }
 
   /// v7: شاشة «الإعدادات».
@@ -7245,124 +7404,12 @@ class _MainHomeScreenState extends State<MainHomeScreen>
         jokerNames: activeJokerNames,
         weeklyJokers: weeklyJokers,
         rotationSwapped: rotationSwapped,
-        onAdd: (r) async {
-          // منع التكرار: نفس الفرد ونفس اليوم ونفس النوع (وللتكليف نفس الوحدة)
-          final dup = records.any((e) =>
-              e.employeeId == r.employeeId &&
-              e.date == r.date &&
-              e.type == r.type &&
-              (r.type != 'تكليف' || e.unit == r.unit));
-          if (dup) {
-            _snack(
-                'مسجلة بالفعل: ${r.type} لـ ${appName(r.employeeName)} في هذا اليوم',
-                isError: true);
-            return;
-          }
-          _pushUndo('تسجيل ${r.type} لـ ${appName(r.employeeName)}');
-          setState(() {
-            records.insert(0, r);
-            final dt = DateTime.tryParse(r.date);
-            if (dt != null) _materializeWeek(dt);
-          });
-          await _saveAll();
-          final empMatch =
-              employees.where((e) => e.id == r.employeeId).toList();
-          if (empMatch.isNotEmpty && appSettings.overWarn) {
-            final emp = empMatch.first;
-            final yr = DateTime.tryParse(r.date)?.year ?? DateTime.now().year;
-            if (r.type == 'اعتيادي') {
-              final used = usedLeaveInYear(emp, records, 'اعتيادي', yr);
-              if (used > annualBalanceFor(emp, yr)) {
-                _snack(
-                    'تنبيه: ${appName(emp.name)} تجاوز رصيد الاعتيادي ($used/${annualBalanceFor(emp, yr)})',
-                    isError: true);
-                return;
-              }
-            } else if (r.type == 'عارضة') {
-              final used = usedLeaveInYear(emp, records, 'عارضة', yr);
-              if (used > casualBalanceFor(emp, yr)) {
-                _snack(
-                    'تنبيه: ${appName(emp.name)} تجاوز رصيد العارضة ($used/${casualBalanceFor(emp, yr)})',
-                    isError: true);
-                return;
-              }
-            }
-          }
-          final tw = notTogetherWarnings(r.date, records, currentRules);
-          if (tw.isNotEmpty) {
-            _snack('⚠️ ${tw.join(' — ')}', isError: true, undo: true);
-            return;
-          }
-          _snack('تم تسجيل ${r.type} لـ ${appName(r.employeeName)}',
-              undo: true);
-        },
-        onAddMany: (list) async {
-          _pushUndo('تسجيل ${list.length} يوم ${list.first.type} لـ ${appName(list.first.employeeName)}');
-          setState(() {
-            records.insertAll(0, list.reversed);
-            final seen = <String>{};
-            for (final r in list) {
-              final dt = DateTime.tryParse(r.date);
-              if (dt == null) continue;
-              // كل يوم بيتحدث لوحده في جدول أسبوعه
-              if (seen.add(r.date)) _materializeWeek(dt);
-            }
-          });
-          await _saveAll();
-          final r0 = list.first;
-          final emp = employees.where((e) => e.id == r0.employeeId);
-          var warn = '';
-          if (emp.isNotEmpty && (r0.type == 'اعتيادي' || r0.type == 'عارضة')) {
-            final e = emp.first;
-            final yr = DateTime.tryParse(r0.date)?.year ?? DateTime.now().year;
-            final used = usedLeaveInYear(e, records, r0.type, yr);
-            final bal = r0.type == 'اعتيادي' ? annualBalanceFor(e, yr) : casualBalanceFor(e, yr);
-            if (used > bal) warn = ' — تنبيه: تجاوز الرصيد ($used/$bal)';
-          }
-          final tw = <String>{
-            for (final x in list) ...notTogetherWarnings(x.date, records, currentRules)
-          };
-          if (tw.isNotEmpty) warn += ' — ⚠️ ${tw.join(' / ')}';
-          _snack(
-              'تم تسجيل ${list.length} يوم ${r0.type} لـ ${appName(r0.employeeName)}$warn',
-              isError: warn.isNotEmpty,
-              undo: true);
-        },
-        onUpdate: (id, rec) async {
-          _pushUndo('تعديل سجل ${appName(rec.employeeName)}');
-          setState(() {
-            final idx = records.indexWhere((e) => e.id == id);
-            final oldDate = idx >= 0 ? records[idx].date : null;
-            if (idx >= 0) {
-              records[idx] = rec;
-            } else {
-              records.insert(0, rec);
-            }
-            for (final ds in {oldDate, rec.date}) {
-              final dt = ds == null ? null : DateTime.tryParse(ds);
-              if (dt != null) _materializeWeek(dt);
-            }
-          });
-          await _saveAll();
-          _snack('تم تعديل السجل', undo: true);
-        },
-        onDelete: (id) async {
-          final victim = records.where((e) => e.id == id).toList();
-          if (victim.isNotEmpty) {
-            _pushUndo('مسح ${victim.first.type} لـ ${appName(victim.first.employeeName)}');
-          }
-          setState(() {
-            final removed = records.where((e) => e.id == id).toList();
-            records.removeWhere((e) => e.id == id);
-            if (removed.isNotEmpty) {
-              final dt = DateTime.tryParse(removed.first.date);
-              if (dt != null) _materializeWeek(dt);
-            }
-          });
-          await _saveAll();
-          if (victim.isNotEmpty) _snack('تم مسح السجل', undo: true);
-        },
+        onAdd: _addRecord,
+        onAddMany: _addManyRecords,
+        onUpdate: _updateRecord,
+        onDelete: _deleteRecord,
         onNotify: _snack,
+        onOpenProfile: _openProfile,
         onShowToday: () => _showTodayLeaves(force: true),
         onUndo: _undoStack.isEmpty ? null : _undo,
       ),
@@ -7394,6 +7441,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
           await _saveAll();
         },
         onNotify: _snack,
+        onOpenProfile: _openProfile,
       ),
       MonthlyTab(
         employees: employees,
@@ -7425,6 +7473,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
         onImportExcel: _importFromExcel,
         onTeamTemplate: _exportTeamTemplate,
         onNotify: _snack,
+        onOpenProfile: _openProfile,
         onQuickLeave: (emp) async {
           // v17: ضغطة طويلة على اسم في التيم ← اليومية + نفس شاشة التسجيل
           setState(() => _tabIndex = 0);
@@ -8855,6 +8904,660 @@ class _ArabicCalendarDialogState extends State<ArabicCalendarDialog> {
 
 // ==================== 1. DAILY TAB ====================
 
+/// تأكيد قبل مسح سجل — المسح بضغطة واحدة كان بدون رجعة. بيرجع true لو اتمسح.
+Future<bool> confirmDeleteRecordDialog(BuildContext context, DailyRecord r,
+    Future<void> Function(String) onDelete) async {
+  final dt = DateTime.tryParse(r.date);
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: kcSurf,
+      title: const Text('تأكيد المسح',
+          style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+      content: Text(
+          'مسح "${r.type}" لـ ${appName(r.employeeName)}${dt != null ? ' يوم ${weekdayName(dt)} ${formatArabicDate(dt)}' : ''}؟'),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('إلغاء')),
+        FilledButton(
+          style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFDC2626)),
+          onPressed: () => Navigator.pop(ctx, true),
+          child: const Text('مسح'),
+        ),
+      ],
+    ),
+  );
+  if (ok != true) return false;
+  await onDelete(r.id);
+  return true;
+}
+
+/// أيام الفترة من غير الجمعة (الجمعة إجازة رسمية ومش بتتحسب).
+List<DateTime> recordRangeDays(DateTime from, DateTime to) {
+  final out = <DateTime>[];
+  var d = DateTime(from.year, from.month, from.day);
+  final end = DateTime(to.year, to.month, to.day);
+  while (!d.isAfter(end)) {
+    if (d.weekday != DateTime.friday) out.add(d);
+    d = addDays(d, 1);
+  }
+  return out;
+}
+
+/// سجل موجود لنفس الشخص في نفس اليوم يتعارض مع الجديد
+/// (نفس النوع، أو إجازة/غياب فوق إجازة/غياب).
+DailyRecord? recordConflictFor(
+    List<DailyRecord> records, String empId, String date, String type,
+    {String? ignoreId, String? unit}) {
+  for (final e in records) {
+    if (e.id == ignoreId) continue;
+    if (e.employeeId != empId || e.date != date) continue;
+    if (e.type == type && (type != 'تكليف' || e.unit == unit)) return e;
+    if (isLeaveType(e.type) && isLeaveType(type)) return e;
+  }
+  return null;
+}
+
+/// بيرجع true بعد ما الحفظ يخلص فعلاً (عشان شاشة المتواجدين تتحدّث).
+/// v21: شاشة «تسجيل حالة / تكليف» — نفس الشاشة بالظبط، بقت دالة عامة
+/// عشان تتفتح من اليومية ومن الملف الشخصي للموظف بنفس الحفظ والتحذيرات.
+Future<bool> showRecordDialog(
+  BuildContext context, {
+  required List<Employee> employees,
+  required List<DailyRecord> records,
+  required List<String> jokerNames,
+  required Map<String, Map<String, Map<String, String>>> weeklyJokers,
+  required bool rotationSwapped,
+  required DateTime initialDate,
+  required Future<void> Function(DailyRecord) onAdd,
+  required Future<void> Function(List<DailyRecord>) onAddMany,
+  required Future<void> Function(String, DailyRecord) onUpdate,
+  required Future<void> Function(String) onDelete,
+  required void Function(String, {bool isError}) onNotify,
+  void Function(DateTime)? onSavedDate,
+  DailyRecord? editing,
+  Employee? presetEmp,
+  String? presetType,
+  String? presetTaskUnit,
+}) {
+  if (employees.isEmpty) {
+    onNotify('التيم فاضي — رجّع النسخة الاحتياطية أو ضيف الأفراد من «التيم» الأول',
+        isError: true);
+    return Future.value(false);
+  }
+  final done = Completer<bool>();
+  var saving = false;
+  void finish() {
+    if (!done.isCompleted) done.complete(true);
+  }
+
+  Employee selectedEmp = presetEmp ?? employees.first;
+  if (editing != null) {
+    final m = employees.where((e) => e.id == editing.employeeId);
+    if (m.isEmpty) {
+      onNotify('الفرد ده اتمسح من التيم — امسح السجل وسجّله من جديد',
+          isError: true);
+      return Future.value(false);
+    }
+    selectedEmp = m.first;
+  }
+  DateTime recordDate = editing != null
+      ? (DateTime.tryParse(editing.date) ?? initialDate)
+      : initialDate;
+  String selectedType = editing?.type ?? presetType ?? 'اعتيادي';
+  String coveredBy = editing?.coveredBy ?? '';
+  String taskUnit =
+      (presetTaskUnit != null && baseUnitNames.contains(presetTaskUnit))
+          ? presetTaskUnit
+          : uiUnitNames.first;
+  String taskSubType = 'تغطية';
+  final taskSubTypes = ['تغطية', 'احتياطي', 'طوارئ'];
+  final reasonCtrl = TextEditingController();
+  final notesCtrl = TextEditingController(text: editing?.notes ?? '');
+  if (editing != null) {
+    if (editing.type == 'تكليف') {
+      final u = matchUnitKeyGlobal(editing.unit);
+      if (u != null && baseUnitNames.contains(u)) taskUnit = u;
+      if (taskSubTypes.contains(editing.penaltyReason)) {
+        taskSubType = editing.penaltyReason;
+      }
+    } else {
+      reasonCtrl.text = editing.penaltyReason;
+    }
+  }
+  bool multiDay = false;
+  DateTime toDate = recordDate;
+  final types = [
+    'اعتيادي',
+    'عارضة',
+    'مرضي',
+    'غياب',
+    'تكليف',
+    'تأخير',
+    'جزاء إداري'
+  ];
+  final jokers = employees
+      .where((e) => isJokerRole(e.role) || e.showInJokerTable)
+      .map((e) => shortName(e.name))
+      .toSet()
+      .toList();
+  // v14: حالة كل جوكر في يوم السجل (متاح / مشغول) — بتتحسب مرة لكل يوم
+  String statusIso = '';
+  Map<String, JokerDayStatus> statusByJoker = {};
+  Map<String, JokerDayStatus> jokerStatuses(DateTime d) {
+    final iso = formatDateIso(d);
+    if (iso == statusIso) return statusByJoker;
+    statusIso = iso;
+    final map = <String, JokerDayStatus>{};
+    try {
+      final others = records.where((r) => r.id != editing?.id).toList();
+      final dayRecs = others.where((r) => r.date == iso).toList();
+      final roster = computeUnitRoster(
+        date: d,
+        dayRecords: dayRecs,
+        employees: employees,
+        records: others,
+        jokerNames: jokerNames,
+        weeklyJokers: weeklyJokers,
+        rotationSwapped: rotationSwapped,
+      );
+      final sheet = jokerSheetDayMapFor(
+        date: d,
+        employees: employees,
+        records: others,
+        jokerNames: jokerNames,
+        weeklyJokers: weeklyJokers,
+        rotationSwapped: rotationSwapped,
+      );
+      final reserve = {
+        for (final e in sheet.entries)
+          if (e.value.trim() == 'احتياطي') normalizeAr(shortName(e.key))
+      };
+      for (final j in jokers) {
+        map[j] = jokerDayStatusFor(
+            joker: j, dayRecords: dayRecs, roster: roster, reserveNames: reserve);
+      }
+    } catch (_) {
+      // لو حصل أي خطأ القايمة بتظهر بالأسماء بس زي الأول
+    }
+    statusByJoker = map;
+    return map;
+  }
+
+  showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: kcSurf,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+    ),
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setModal) {
+        final yr = recordDate.year;
+        final usedAnnual =
+            usedLeaveInYear(selectedEmp, records, 'اعتيادي', yr);
+        final usedCasual =
+            usedLeaveInYear(selectedEmp, records, 'عارضة', yr);
+        final remAnnual = annualBalanceFor(selectedEmp, yr) - usedAnnual;
+        final remCasual = casualBalanceFor(selectedEmp, yr) - usedCasual;
+        final lowWarning = (selectedType == 'اعتيادي' && remAnnual <= 0) ||
+            (selectedType == 'عارضة' && remCasual <= 0);
+        final isTask = selectedType == 'تكليف';
+
+        return Padding(
+          padding: EdgeInsets.only(
+            right: 20,
+            left: 20,
+            top: 20,
+            bottom: MediaQuery.of(ctx).viewInsets.bottom + 24,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      editing != null ? 'تعديل السجل' : 'تسجيل حالة / تكليف',
+                      style: const TextStyle(
+                          fontSize: 18, fontWeight: FontWeight.bold),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final picked = await showArabicDatePicker(
+                          context: ctx,
+                          initialDate: recordDate,
+                          markFor: (d) => dayMarkFor(date: d, employees: employees, records: records, jokerNames: jokerNames, weeklyJokers: weeklyJokers, rotationSwapped: rotationSwapped),
+                        );
+                        if (picked != null) {
+                          setModal(() {
+                            recordDate = picked;
+                            if (toDate.isBefore(picked)) toDate = picked;
+                          });
+                        }
+                      },
+                      icon: const Icon(Icons.calendar_today_rounded, size: 16),
+                      label: Text(
+                        '${weekdayName(recordDate)} ${recordDate.day}/${recordDate.month}',
+                        style: const TextStyle(fontSize: 12.5),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                DropdownButtonFormField<Employee>(
+                  initialValue: selectedEmp,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'الموظف / الجوكر',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: employees
+                      .map((e) => DropdownMenuItem(
+                            value: e,
+                            child: Text('${appName(e.name)} (${e.unit})'),
+                          ))
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) setModal(() => selectedEmp = v);
+                  },
+                ),
+                const SizedBox(height: 8),
+                if (!isTask)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: lowWarning
+                          ? kcRed.withOpacity(0.18)
+                          : kcT.withOpacity(0.05),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                          color:
+                              lowWarning ? kcRed : kcT12),
+                    ),
+                    child: Text(
+                      'رصيد $yr المتبقي: اعتيادي ($remAnnual / ${annualBalanceFor(selectedEmp, yr)}) • عارضة ($remCasual / ${casualBalanceFor(selectedEmp, yr)})${lowWarning ? '\n⚠️ تنبيه: الرصيد منتهي!' : ''}',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: lowWarning ? kcRed : kcT70,
+                        fontWeight:
+                            lowWarning ? FontWeight.bold : FontWeight.normal,
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: types.map((t) {
+                    final active = selectedType == t;
+                    return ChoiceChip(
+                      label: Text(t),
+                      selected: active,
+                      selectedColor: t == 'تكليف'
+                          ? kcAmber
+                          : kcPri,
+                      onSelected: (_) => setModal(() => selectedType = t),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 12),
+                if (editing == null && isLeaveType(selectedType)) ...[
+                  SwitchListTile(
+                    value: multiDay,
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: const Text('أكتر من يوم (من ... لحد ...)',
+                        style: TextStyle(fontSize: 13)),
+                    onChanged: (v) => setModal(() {
+                      multiDay = v;
+                      if (toDate.isBefore(recordDate)) toDate = recordDate;
+                    }),
+                  ),
+                  if (multiDay) ...[
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final picked = await showArabicDatePicker(
+                          context: ctx,
+                          initialDate:
+                              toDate.isBefore(recordDate) ? recordDate : toDate,
+                          firstDate: recordDate,
+                          markFor: (d) => dayMarkFor(date: d, employees: employees, records: records, jokerNames: jokerNames, weeklyJokers: weeklyJokers, rotationSwapped: rotationSwapped),
+                          title: 'لحد يوم',
+                        );
+                        if (picked != null) setModal(() => toDate = picked);
+                      },
+                      icon: const Icon(Icons.event_rounded, size: 16),
+                      label: Text(
+                          'لحد: ${weekdayName(toDate)} ${toDate.day}/${toDate.month}'),
+                    ),
+                    Builder(builder: (_) {
+                      final days = recordRangeDays(recordDate, toDate);
+                      final taken = days
+                          .where((d) =>
+                              recordConflictFor(records, selectedEmp.id, formatDateIso(d),
+                                  selectedType) !=
+                              null)
+                          .length;
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: Text(
+                          'هيتسجل ${days.length - taken} يوم ${selectedType} (من غير الجمعة)${taken > 0 ? ' • $taken يوم متسجل قبل كده هيتعدّى' : ''}',
+                          style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.bold,
+                              color: kcPri),
+                        ),
+                      );
+                    }),
+                  ],
+                  const SizedBox(height: 6),
+                ],
+                if (isTask) ...[
+                  Padding(
+                    padding: EdgeInsets.only(bottom: 6),
+                    child: Text(
+                      'نوع التكليف:',
+                      style: TextStyle(fontSize: 12.5, color: kcT70),
+                    ),
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: taskSubTypes.map((st) {
+                      final active = taskSubType == st;
+                      return ChoiceChip(
+                        label: Text(st),
+                        selected: active,
+                        selectedColor: st == 'طوارئ'
+                            ? kcRed
+                            : st == 'احتياطي'
+                                ? kcInfo
+                                : kcAmber,
+                        onSelected: (_) => setModal(() => taskSubType = st),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: taskUnit,
+                    decoration: const InputDecoration(
+                      labelText: 'الوحدة المكلف بتغطيتها',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: uiUnitNames
+                        .map(
+                            (u) => DropdownMenuItem(value: u, child: Text(u)))
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) setModal(() => taskUnit = v);
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                ] else if (jokers.isNotEmpty) ...[
+                  DropdownButtonFormField<String>(
+                    initialValue: coveredBy.isEmpty || !jokers.contains(coveredBy)
+                        ? null
+                        : coveredBy,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'تغطية بواسطة (اختياري)',
+                      border: OutlineInputBorder(),
+                    ),
+                    // v14: الاختيار بيظهر بالاسم بس، والقايمة فيها الحالة جنب كل اسم
+                    selectedItemBuilder: (_) => [
+                      const Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: Text('بدون تغطية')),
+                      ...jokers.map((j) => Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: Text(j, overflow: TextOverflow.ellipsis))),
+                    ],
+                    items: [
+                      const DropdownMenuItem(
+                          value: '', child: Text('بدون تغطية')),
+                      ...jokers.map((j) {
+                        final st = jokerStatuses(recordDate)[j];
+                        if (st == null) {
+                          return DropdownMenuItem(value: j, child: Text(j));
+                        }
+                        final c = !st.busy
+                            ? kcOk
+                            : st.onLeave
+                                ? kcRed
+                                : kcOrange;
+                        return DropdownMenuItem(
+                          value: j,
+                          child: Row(
+                            children: [
+                              Expanded(
+                                  child: Text(j,
+                                      overflow: TextOverflow.ellipsis)),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: c.withOpacity(0.15),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                        color: c.withOpacity(0.6)),
+                                  ),
+                                  child: Text(st.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.bold,
+                                          color: c)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+                    ],
+                    onChanged: (v) => setModal(() => coveredBy = v ?? ''),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                if (selectedType == 'جزاء إداري' || selectedType == 'تأخير')
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: TextField(
+                      controller: reasonCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'سبب الجزاء / تفاصيل التأخير',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                TextField(
+                  controller: notesCtrl,
+                  decoration: InputDecoration(
+                    labelText: isTask
+                        ? 'سبب التكليف (مثلاً: إجازة طارئة)'
+                        : 'ملاحظات إضافية',
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed: () async {
+                    // v19: تحذير لو المكلّف / اللي هيغطي متسجل في مكان تاني نفس اليوم (مش بيمنع)
+                    final who = isTask
+                        ? shortName(selectedEmp.name)
+                        : coveredBy.trim();
+                    if (who.isNotEmpty) {
+                      final dates = (editing == null &&
+                              multiDay &&
+                              isLeaveType(selectedType))
+                          ? recordRangeDays(recordDate, toDate).take(31).toList()
+                          : [recordDate];
+                      final others = records
+                          .where((r) => r.id != editing?.id)
+                          .toList();
+                      final msgs = <String>[];
+                      for (final d in dates) {
+                        final iso = formatDateIso(d);
+                        var sheet = <String, String>{};
+                        try {
+                          sheet = jokerSheetDayMapFor(
+                            date: d,
+                            employees: employees,
+                            records: others,
+                            jokerNames: jokerNames,
+                            weeklyJokers: weeklyJokers,
+                            rotationSwapped: rotationSwapped,
+                          );
+                        } catch (_) {}
+                        final c = personDayConflicts(
+                          person: who,
+                          dayRecords:
+                              others.where((r) => r.date == iso).toList(),
+                          sheet: sheet,
+                          targetUnit: isTask ? taskUnit : selectedEmp.unit,
+                          selfTask: isTask,
+                        );
+                        for (final m in c) {
+                          msgs.add(dates.length > 1
+                              ? '${formatArabicDate(d)}: $m'
+                              : m);
+                        }
+                      }
+                      if (msgs.isNotEmpty) {
+                        final go = await showDialog<bool>(
+                          context: ctx,
+                          builder: (dctx) => AlertDialog(
+                            backgroundColor: kcSurf,
+                            title: const Text('خد بالك'),
+                            content: SingleChildScrollView(
+                              child: Text(
+                                  '${appName(who)} ${dates.length > 1 ? 'في الأيام دي' : 'في اليوم ده'}:\n${msgs.take(12).map((m) => '• $m').join('\n')}${msgs.length > 12 ? '\n…' : ''}'),
+                            ),
+                            actions: [
+                              TextButton(
+                                  onPressed: () => Navigator.pop(dctx, false),
+                                  child: const Text('ارجع')),
+                              FilledButton(
+                                  onPressed: () => Navigator.pop(dctx, true),
+                                  child: const Text('سجّل برضو')),
+                            ],
+                          ),
+                        );
+                        if (go != true) return;
+                        if (!ctx.mounted) return;
+                      }
+                    }
+                    DailyRecord build(DateTime d, String id) => DailyRecord(
+                          id: id,
+                          date: formatDateIso(d),
+                          employeeId: selectedEmp.id,
+                          employeeName: shortName(selectedEmp.name),
+                          unit: isTask ? taskUnit : selectedEmp.unit,
+                          type: selectedType,
+                          penaltyReason:
+                              isTask ? taskSubType : reasonCtrl.text.trim(),
+                          notes: notesCtrl.text.trim(),
+                          coveredBy: isTask ? '' : coveredBy,
+                        );
+                    final baseId =
+                        DateTime.now().millisecondsSinceEpoch.toString();
+                    // فترة: سجل لكل يوم من غير الجمعة، ونعدّي الأيام المتسجلة
+                    if (editing == null &&
+                        multiDay &&
+                        isLeaveType(selectedType)) {
+                      final days = recordRangeDays(recordDate, toDate)
+                          .where((d) =>
+                              recordConflictFor(records, selectedEmp.id, formatDateIso(d),
+                                  selectedType) ==
+                              null)
+                          .toList();
+                      if (days.isEmpty) {
+                        onNotify('كل الأيام دي متسجلة قبل كده',
+                            isError: true);
+                        return;
+                      }
+                      final list = <DailyRecord>[
+                        for (var i = 0; i < days.length; i++)
+                          build(days[i], '${baseId}_$i'),
+                      ];
+                      onSavedDate?.call(recordDate);
+                      saving = true;
+                      Navigator.pop(ctx);
+                      await onAddMany(list);
+                      finish();
+                      return;
+                    }
+                    final rec = build(recordDate, editing?.id ?? baseId);
+                    final clash = recordConflictFor(records, 
+                        rec.employeeId, rec.date, rec.type,
+                        ignoreId: editing?.id, unit: rec.unit);
+                    if (clash != null) {
+                      final replace = await showDialog<bool>(
+                        context: ctx,
+                        builder: (dctx) => AlertDialog(
+                          backgroundColor: kcSurf,
+                          title: const Text('متسجل قبل كده'),
+                          content: Text(
+                              '${appName(clash.employeeName)} متسجل له «${clash.type}» في اليوم ده.\nتعدّل السجل القديم بالبيانات الجديدة؟'),
+                          actions: [
+                            TextButton(
+                                onPressed: () => Navigator.pop(dctx, false),
+                                child: const Text('إلغاء')),
+                            FilledButton(
+                                onPressed: () => Navigator.pop(dctx, true),
+                                child: const Text('عدّل القديم')),
+                          ],
+                        ),
+                      );
+                      if (replace != true) return;
+                      if (!ctx.mounted) return;
+                      onSavedDate?.call(recordDate);
+                      saving = true;
+                      Navigator.pop(ctx);
+                      if (editing != null) await onDelete(editing.id);
+                      await onUpdate(clash.id,
+                          build(recordDate, clash.id));
+                      finish();
+                      return;
+                    }
+                    onSavedDate?.call(recordDate);
+                    saving = true;
+                    Navigator.pop(ctx);
+                    if (editing != null) {
+                      await onUpdate(editing.id, rec);
+                    } else {
+                      await onAdd(rec);
+                    }
+                    finish();
+                  },
+                  icon: const Icon(Icons.check_rounded),
+                  label: Text(editing != null
+                      ? 'حفظ التعديل'
+                      : isTask
+                          ? 'حفظ التكليف وربطه بالشيت'
+                          : 'حفظ التسجيل'),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    ),
+  ).then((_) {
+    if (!saving && !done.isCompleted) done.complete(false);
+  });
+  return done.future;
+}
+
+
 class DailyTab extends StatefulWidget {
   final List<Employee> employees;
   final List<DailyRecord> records;
@@ -8866,6 +9569,7 @@ class DailyTab extends StatefulWidget {
   final Future<void> Function(List<DailyRecord>) onAddMany;
   final Future<void> Function(String, DailyRecord) onUpdate;
   final void Function(String, {bool isError}) onNotify;
+  final void Function(Employee)? onOpenProfile; // v21
   final VoidCallback? onShowToday;
   final VoidCallback? onUndo;
 
@@ -8881,6 +9585,7 @@ class DailyTab extends StatefulWidget {
     required this.onAddMany,
     required this.onUpdate,
     required this.onNotify,
+    this.onOpenProfile,
     this.onShowToday,
     this.onUndo,
   });
@@ -9096,7 +9801,10 @@ class _DailyTabState extends State<DailyTab> {
             return InkWell(
               borderRadius: BorderRadius.circular(10),
               onTap: emp == null ? null : () => quickRecord(emp),
-              onLongPress: emp == null ? null : () => quickRecord(emp),
+              // v21: ضغطة طويلة على الجوكر ← ملفه الشخصي (الضغطة العادية زي ما هي)
+              onLongPress: emp == null
+                  ? null
+                  : () => widget.onOpenProfile?.call(emp),
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                 decoration: BoxDecoration(
@@ -9246,6 +9954,11 @@ class _DailyTabState extends State<DailyTab> {
               ),
             if (emps.isNotEmpty) ...[
               ListTile(
+                leading: const Icon(Icons.person_rounded),
+                title: const Text('الملف الشخصي'),
+                onTap: () => Navigator.pop(c, 'profile'),
+              ),
+              ListTile(
                 leading: const Icon(Icons.event_busy_rounded),
                 title: const Text('إجازة / غياب النهارده'),
                 onTap: () => Navigator.pop(c, 'leave'),
@@ -9269,6 +9982,10 @@ class _DailyTabState extends State<DailyTab> {
     );
     if (choice == null || !mounted) return;
     if (sheetCtx.mounted) Navigator.pop(sheetCtx);
+    if (choice == 'profile') {
+      if (emps.isNotEmpty) widget.onOpenProfile?.call(emps.first);
+      return;
+    }
     var saved = false;
     if (choice.startsWith('edit:')) {
       final id = choice.substring(5);
@@ -9514,640 +10231,35 @@ class _DailyTabState extends State<DailyTab> {
     widget.onNotify('اتنسخ ملخص اليوم — اختار واتساب من القايمة 📋');
   }
 
-  /// تأكيد قبل مسح سجل من اليومية — المسح بضغطة واحدة كان بدون رجعة.
-  void _confirmDeleteRecord(DailyRecord r) {
-    final dt = DateTime.tryParse(r.date);
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: kcSurf,
-        title: const Text('تأكيد المسح',
-            style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-        content: Text(
-            'مسح "${r.type}" لـ ${appName(r.employeeName)}${dt != null ? ' يوم ${weekdayName(dt)} ${formatArabicDate(dt)}' : ''}؟'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('إلغاء')),
-          FilledButton(
-            style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFFDC2626)),
-            onPressed: () async {
-              Navigator.pop(ctx);
-              await widget.onDelete(r.id);
-            },
-            child: const Text('مسح'),
-          ),
-        ],
-      ),
-    );
-  }
+  void _confirmDeleteRecord(DailyRecord r) =>
+      confirmDeleteRecordDialog(context, r, widget.onDelete);
 
-  /// أيام الفترة من غير الجمعة (الجمعة إجازة رسمية ومش بتتحسب).
-  List<DateTime> _rangeDays(DateTime from, DateTime to) {
-    final out = <DateTime>[];
-    var d = DateTime(from.year, from.month, from.day);
-    final end = DateTime(to.year, to.month, to.day);
-    while (!d.isAfter(end)) {
-      if (d.weekday != DateTime.friday) out.add(d);
-      d = addDays(d, 1);
-    }
-    return out;
-  }
-
-  /// سجل موجود لنفس الشخص في نفس اليوم يتعارض مع الجديد
-  /// (نفس النوع، أو إجازة/غياب فوق إجازة/غياب).
-  DailyRecord? _conflictFor(String empId, String date, String type,
-      {String? ignoreId, String? unit}) {
-    for (final e in widget.records) {
-      if (e.id == ignoreId) continue;
-      if (e.employeeId != empId || e.date != date) continue;
-      if (e.type == type && (type != 'تكليف' || e.unit == unit)) return e;
-      if (isLeaveType(e.type) && isLeaveType(type)) return e;
-    }
-    return null;
-  }
-
-  /// بيرجع true بعد ما الحفظ يخلص فعلاً (عشان شاشة المتواجدين تتحدّث).
   Future<bool> _openAddDialog(
-      {DailyRecord? editing,
-      Employee? presetEmp,
-      String? presetType,
-      String? presetTaskUnit}) {
-    if (widget.employees.isEmpty) {
-      widget.onNotify('التيم فاضي — رجّع النسخة الاحتياطية أو ضيف الأفراد من «التيم» الأول',
-          isError: true);
-      return Future.value(false);
-    }
-    final done = Completer<bool>();
-    var saving = false;
-    void finish() {
-      if (!done.isCompleted) done.complete(true);
-    }
-
-    Employee selectedEmp = presetEmp ?? widget.employees.first;
-    if (editing != null) {
-      final m = widget.employees.where((e) => e.id == editing.employeeId);
-      if (m.isEmpty) {
-        widget.onNotify('الفرد ده اتمسح من التيم — امسح السجل وسجّله من جديد',
-            isError: true);
-        return Future.value(false);
-      }
-      selectedEmp = m.first;
-    }
-    DateTime recordDate = editing != null
-        ? (DateTime.tryParse(editing.date) ?? selectedDate)
-        : selectedDate;
-    String selectedType = editing?.type ?? presetType ?? 'اعتيادي';
-    String coveredBy = editing?.coveredBy ?? '';
-    String taskUnit =
-        (presetTaskUnit != null && baseUnitNames.contains(presetTaskUnit))
-            ? presetTaskUnit
-            : uiUnitNames.first;
-    String taskSubType = 'تغطية';
-    final taskSubTypes = ['تغطية', 'احتياطي', 'طوارئ'];
-    final reasonCtrl = TextEditingController();
-    final notesCtrl = TextEditingController(text: editing?.notes ?? '');
-    if (editing != null) {
-      if (editing.type == 'تكليف') {
-        final u = matchUnitKeyGlobal(editing.unit);
-        if (u != null && baseUnitNames.contains(u)) taskUnit = u;
-        if (taskSubTypes.contains(editing.penaltyReason)) {
-          taskSubType = editing.penaltyReason;
-        }
-      } else {
-        reasonCtrl.text = editing.penaltyReason;
-      }
-    }
-    bool multiDay = false;
-    DateTime toDate = recordDate;
-    final types = [
-      'اعتيادي',
-      'عارضة',
-      'مرضي',
-      'غياب',
-      'تكليف',
-      'تأخير',
-      'جزاء إداري'
-    ];
-    final jokers = widget.employees
-        .where((e) => isJokerRole(e.role) || e.showInJokerTable)
-        .map((e) => shortName(e.name))
-        .toSet()
-        .toList();
-    // v14: حالة كل جوكر في يوم السجل (متاح / مشغول) — بتتحسب مرة لكل يوم
-    String statusIso = '';
-    Map<String, JokerDayStatus> statusByJoker = {};
-    Map<String, JokerDayStatus> jokerStatuses(DateTime d) {
-      final iso = formatDateIso(d);
-      if (iso == statusIso) return statusByJoker;
-      statusIso = iso;
-      final map = <String, JokerDayStatus>{};
-      try {
-        final others = widget.records.where((r) => r.id != editing?.id).toList();
-        final dayRecs = others.where((r) => r.date == iso).toList();
-        final roster = computeUnitRoster(
-          date: d,
-          dayRecords: dayRecs,
-          employees: widget.employees,
-          records: others,
-          jokerNames: widget.jokerNames,
-          weeklyJokers: widget.weeklyJokers,
-          rotationSwapped: widget.rotationSwapped,
-        );
-        final sheet = jokerSheetDayMapFor(
-          date: d,
-          employees: widget.employees,
-          records: others,
-          jokerNames: widget.jokerNames,
-          weeklyJokers: widget.weeklyJokers,
-          rotationSwapped: widget.rotationSwapped,
-        );
-        final reserve = {
-          for (final e in sheet.entries)
-            if (e.value.trim() == 'احتياطي') normalizeAr(shortName(e.key))
-        };
-        for (final j in jokers) {
-          map[j] = jokerDayStatusFor(
-              joker: j, dayRecords: dayRecs, roster: roster, reserveNames: reserve);
-        }
-      } catch (_) {
-        // لو حصل أي خطأ القايمة بتظهر بالأسماء بس زي الأول
-      }
-      statusByJoker = map;
-      return map;
-    }
-
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: kcSurf,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) {
-          final yr = recordDate.year;
-          final usedAnnual =
-              usedLeaveInYear(selectedEmp, widget.records, 'اعتيادي', yr);
-          final usedCasual =
-              usedLeaveInYear(selectedEmp, widget.records, 'عارضة', yr);
-          final remAnnual = annualBalanceFor(selectedEmp, yr) - usedAnnual;
-          final remCasual = casualBalanceFor(selectedEmp, yr) - usedCasual;
-          final lowWarning = (selectedType == 'اعتيادي' && remAnnual <= 0) ||
-              (selectedType == 'عارضة' && remCasual <= 0);
-          final isTask = selectedType == 'تكليف';
-
-          return Padding(
-            padding: EdgeInsets.only(
-              right: 20,
-              left: 20,
-              top: 20,
-              bottom: MediaQuery.of(ctx).viewInsets.bottom + 24,
-            ),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        editing != null ? 'تعديل السجل' : 'تسجيل حالة / تكليف',
-                        style: const TextStyle(
-                            fontSize: 18, fontWeight: FontWeight.bold),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: () async {
-                          final picked = await showArabicDatePicker(
-                            context: ctx,
-                            initialDate: recordDate,
-                            markFor: _markFor,
-                          );
-                          if (picked != null) {
-                            setModal(() {
-                              recordDate = picked;
-                              if (toDate.isBefore(picked)) toDate = picked;
-                            });
-                          }
-                        },
-                        icon: const Icon(Icons.calendar_today_rounded, size: 16),
-                        label: Text(
-                          '${weekdayName(recordDate)} ${recordDate.day}/${recordDate.month}',
-                          style: const TextStyle(fontSize: 12.5),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  DropdownButtonFormField<Employee>(
-                    initialValue: selectedEmp,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: 'الموظف / الجوكر',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: widget.employees
-                        .map((e) => DropdownMenuItem(
-                              value: e,
-                              child: Text('${appName(e.name)} (${e.unit})'),
-                            ))
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) setModal(() => selectedEmp = v);
-                    },
-                  ),
-                  const SizedBox(height: 8),
-                  if (!isTask)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: lowWarning
-                            ? kcRed.withOpacity(0.18)
-                            : kcT.withOpacity(0.05),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                            color:
-                                lowWarning ? kcRed : kcT12),
-                      ),
-                      child: Text(
-                        'رصيد $yr المتبقي: اعتيادي ($remAnnual / ${annualBalanceFor(selectedEmp, yr)}) • عارضة ($remCasual / ${casualBalanceFor(selectedEmp, yr)})${lowWarning ? '\n⚠️ تنبيه: الرصيد منتهي!' : ''}',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: lowWarning ? kcRed : kcT70,
-                          fontWeight:
-                              lowWarning ? FontWeight.bold : FontWeight.normal,
-                        ),
-                      ),
-                    ),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: types.map((t) {
-                      final active = selectedType == t;
-                      return ChoiceChip(
-                        label: Text(t),
-                        selected: active,
-                        selectedColor: t == 'تكليف'
-                            ? kcAmber
-                            : kcPri,
-                        onSelected: (_) => setModal(() => selectedType = t),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 12),
-                  if (editing == null && isLeaveType(selectedType)) ...[
-                    SwitchListTile(
-                      value: multiDay,
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                      title: const Text('أكتر من يوم (من ... لحد ...)',
-                          style: TextStyle(fontSize: 13)),
-                      onChanged: (v) => setModal(() {
-                        multiDay = v;
-                        if (toDate.isBefore(recordDate)) toDate = recordDate;
-                      }),
-                    ),
-                    if (multiDay) ...[
-                      OutlinedButton.icon(
-                        onPressed: () async {
-                          final picked = await showArabicDatePicker(
-                            context: ctx,
-                            initialDate:
-                                toDate.isBefore(recordDate) ? recordDate : toDate,
-                            firstDate: recordDate,
-                            markFor: _markFor,
-                            title: 'لحد يوم',
-                          );
-                          if (picked != null) setModal(() => toDate = picked);
-                        },
-                        icon: const Icon(Icons.event_rounded, size: 16),
-                        label: Text(
-                            'لحد: ${weekdayName(toDate)} ${toDate.day}/${toDate.month}'),
-                      ),
-                      Builder(builder: (_) {
-                        final days = _rangeDays(recordDate, toDate);
-                        final taken = days
-                            .where((d) =>
-                                _conflictFor(selectedEmp.id, formatDateIso(d),
-                                    selectedType) !=
-                                null)
-                            .length;
-                        return Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 6),
-                          child: Text(
-                            'هيتسجل ${days.length - taken} يوم ${selectedType} (من غير الجمعة)${taken > 0 ? ' • $taken يوم متسجل قبل كده هيتعدّى' : ''}',
-                            style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.bold,
-                                color: kcPri),
-                          ),
-                        );
-                      }),
-                    ],
-                    const SizedBox(height: 6),
-                  ],
-                  if (isTask) ...[
-                    Padding(
-                      padding: EdgeInsets.only(bottom: 6),
-                      child: Text(
-                        'نوع التكليف:',
-                        style: TextStyle(fontSize: 12.5, color: kcT70),
-                      ),
-                    ),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: taskSubTypes.map((st) {
-                        final active = taskSubType == st;
-                        return ChoiceChip(
-                          label: Text(st),
-                          selected: active,
-                          selectedColor: st == 'طوارئ'
-                              ? kcRed
-                              : st == 'احتياطي'
-                                  ? kcInfo
-                                  : kcAmber,
-                          onSelected: (_) => setModal(() => taskSubType = st),
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      initialValue: taskUnit,
-                      decoration: const InputDecoration(
-                        labelText: 'الوحدة المكلف بتغطيتها',
-                        border: OutlineInputBorder(),
-                      ),
-                      items: uiUnitNames
-                          .map(
-                              (u) => DropdownMenuItem(value: u, child: Text(u)))
-                          .toList(),
-                      onChanged: (v) {
-                        if (v != null) setModal(() => taskUnit = v);
-                      },
-                    ),
-                    const SizedBox(height: 10),
-                  ] else if (jokers.isNotEmpty) ...[
-                    DropdownButtonFormField<String>(
-                      initialValue: coveredBy.isEmpty || !jokers.contains(coveredBy)
-                          ? null
-                          : coveredBy,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'تغطية بواسطة (اختياري)',
-                        border: OutlineInputBorder(),
-                      ),
-                      // v14: الاختيار بيظهر بالاسم بس، والقايمة فيها الحالة جنب كل اسم
-                      selectedItemBuilder: (_) => [
-                        const Align(
-                            alignment: AlignmentDirectional.centerStart,
-                            child: Text('بدون تغطية')),
-                        ...jokers.map((j) => Align(
-                            alignment: AlignmentDirectional.centerStart,
-                            child: Text(j, overflow: TextOverflow.ellipsis))),
-                      ],
-                      items: [
-                        const DropdownMenuItem(
-                            value: '', child: Text('بدون تغطية')),
-                        ...jokers.map((j) {
-                          final st = jokerStatuses(recordDate)[j];
-                          if (st == null) {
-                            return DropdownMenuItem(value: j, child: Text(j));
-                          }
-                          final c = !st.busy
-                              ? kcOk
-                              : st.onLeave
-                                  ? kcRed
-                                  : kcOrange;
-                          return DropdownMenuItem(
-                            value: j,
-                            child: Row(
-                              children: [
-                                Expanded(
-                                    child: Text(j,
-                                        overflow: TextOverflow.ellipsis)),
-                                const SizedBox(width: 8),
-                                Flexible(
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 8, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color: c.withOpacity(0.15),
-                                      borderRadius: BorderRadius.circular(8),
-                                      border: Border.all(
-                                          color: c.withOpacity(0.6)),
-                                    ),
-                                    child: Text(st.label,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                            fontSize: 12.5,
-                                            fontWeight: FontWeight.bold,
-                                            color: c)),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          );
-                        }),
-                      ],
-                      onChanged: (v) => setModal(() => coveredBy = v ?? ''),
-                    ),
-                    const SizedBox(height: 10),
-                  ],
-                  if (selectedType == 'جزاء إداري' || selectedType == 'تأخير')
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: TextField(
-                        controller: reasonCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'سبب الجزاء / تفاصيل التأخير',
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                    ),
-                  TextField(
-                    controller: notesCtrl,
-                    decoration: InputDecoration(
-                      labelText: isTask
-                          ? 'سبب التكليف (مثلاً: إجازة طارئة)'
-                          : 'ملاحظات إضافية',
-                      border: const OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  FilledButton.icon(
-                    onPressed: () async {
-                      // v19: تحذير لو المكلّف / اللي هيغطي متسجل في مكان تاني نفس اليوم (مش بيمنع)
-                      final who = isTask
-                          ? shortName(selectedEmp.name)
-                          : coveredBy.trim();
-                      if (who.isNotEmpty) {
-                        final dates = (editing == null &&
-                                multiDay &&
-                                isLeaveType(selectedType))
-                            ? _rangeDays(recordDate, toDate).take(31).toList()
-                            : [recordDate];
-                        final others = widget.records
-                            .where((r) => r.id != editing?.id)
-                            .toList();
-                        final msgs = <String>[];
-                        for (final d in dates) {
-                          final iso = formatDateIso(d);
-                          var sheet = <String, String>{};
-                          try {
-                            sheet = jokerSheetDayMapFor(
-                              date: d,
-                              employees: widget.employees,
-                              records: others,
-                              jokerNames: widget.jokerNames,
-                              weeklyJokers: widget.weeklyJokers,
-                              rotationSwapped: widget.rotationSwapped,
-                            );
-                          } catch (_) {}
-                          final c = personDayConflicts(
-                            person: who,
-                            dayRecords:
-                                others.where((r) => r.date == iso).toList(),
-                            sheet: sheet,
-                            targetUnit: isTask ? taskUnit : selectedEmp.unit,
-                            selfTask: isTask,
-                          );
-                          for (final m in c) {
-                            msgs.add(dates.length > 1
-                                ? '${formatArabicDate(d)}: $m'
-                                : m);
-                          }
-                        }
-                        if (msgs.isNotEmpty) {
-                          final go = await showDialog<bool>(
-                            context: ctx,
-                            builder: (dctx) => AlertDialog(
-                              backgroundColor: kcSurf,
-                              title: const Text('خد بالك'),
-                              content: SingleChildScrollView(
-                                child: Text(
-                                    '${appName(who)} ${dates.length > 1 ? 'في الأيام دي' : 'في اليوم ده'}:\n${msgs.take(12).map((m) => '• $m').join('\n')}${msgs.length > 12 ? '\n…' : ''}'),
-                              ),
-                              actions: [
-                                TextButton(
-                                    onPressed: () => Navigator.pop(dctx, false),
-                                    child: const Text('ارجع')),
-                                FilledButton(
-                                    onPressed: () => Navigator.pop(dctx, true),
-                                    child: const Text('سجّل برضو')),
-                              ],
-                            ),
-                          );
-                          if (go != true) return;
-                          if (!ctx.mounted) return;
-                        }
-                      }
-                      DailyRecord build(DateTime d, String id) => DailyRecord(
-                            id: id,
-                            date: formatDateIso(d),
-                            employeeId: selectedEmp.id,
-                            employeeName: shortName(selectedEmp.name),
-                            unit: isTask ? taskUnit : selectedEmp.unit,
-                            type: selectedType,
-                            penaltyReason:
-                                isTask ? taskSubType : reasonCtrl.text.trim(),
-                            notes: notesCtrl.text.trim(),
-                            coveredBy: isTask ? '' : coveredBy,
-                          );
-                      final baseId =
-                          DateTime.now().millisecondsSinceEpoch.toString();
-                      // فترة: سجل لكل يوم من غير الجمعة، ونعدّي الأيام المتسجلة
-                      if (editing == null &&
-                          multiDay &&
-                          isLeaveType(selectedType)) {
-                        final days = _rangeDays(recordDate, toDate)
-                            .where((d) =>
-                                _conflictFor(selectedEmp.id, formatDateIso(d),
-                                    selectedType) ==
-                                null)
-                            .toList();
-                        if (days.isEmpty) {
-                          widget.onNotify('كل الأيام دي متسجلة قبل كده',
-                              isError: true);
-                          return;
-                        }
-                        final list = <DailyRecord>[
-                          for (var i = 0; i < days.length; i++)
-                            build(days[i], '${baseId}_$i'),
-                        ];
-                        setState(() => selectedDate = recordDate);
-                        saving = true;
-                        Navigator.pop(ctx);
-                        await widget.onAddMany(list);
-                        finish();
-                        return;
-                      }
-                      final rec = build(recordDate, editing?.id ?? baseId);
-                      final clash = _conflictFor(
-                          rec.employeeId, rec.date, rec.type,
-                          ignoreId: editing?.id, unit: rec.unit);
-                      if (clash != null) {
-                        final replace = await showDialog<bool>(
-                          context: ctx,
-                          builder: (dctx) => AlertDialog(
-                            backgroundColor: kcSurf,
-                            title: const Text('متسجل قبل كده'),
-                            content: Text(
-                                '${appName(clash.employeeName)} متسجل له «${clash.type}» في اليوم ده.\nتعدّل السجل القديم بالبيانات الجديدة؟'),
-                            actions: [
-                              TextButton(
-                                  onPressed: () => Navigator.pop(dctx, false),
-                                  child: const Text('إلغاء')),
-                              FilledButton(
-                                  onPressed: () => Navigator.pop(dctx, true),
-                                  child: const Text('عدّل القديم')),
-                            ],
-                          ),
-                        );
-                        if (replace != true) return;
-                        if (!ctx.mounted) return;
-                        setState(() => selectedDate = recordDate);
-                        saving = true;
-                        Navigator.pop(ctx);
-                        if (editing != null) await widget.onDelete(editing.id);
-                        await widget.onUpdate(clash.id,
-                            build(recordDate, clash.id));
-                        finish();
-                        return;
-                      }
-                      setState(() => selectedDate = recordDate);
-                      saving = true;
-                      Navigator.pop(ctx);
-                      if (editing != null) {
-                        await widget.onUpdate(editing.id, rec);
-                      } else {
-                        await widget.onAdd(rec);
-                      }
-                      finish();
-                    },
-                    icon: const Icon(Icons.check_rounded),
-                    label: Text(editing != null
-                        ? 'حفظ التعديل'
-                        : isTask
-                            ? 'حفظ التكليف وربطه بالشيت'
-                            : 'حفظ التسجيل'),
-                  ),
-                ],
-              ),
-            ),
-          );
+          {DailyRecord? editing,
+          Employee? presetEmp,
+          String? presetType,
+          String? presetTaskUnit}) =>
+      showRecordDialog(
+        context,
+        employees: widget.employees,
+        records: widget.records,
+        jokerNames: widget.jokerNames,
+        weeklyJokers: widget.weeklyJokers,
+        rotationSwapped: widget.rotationSwapped,
+        initialDate: selectedDate,
+        onAdd: widget.onAdd,
+        onAddMany: widget.onAddMany,
+        onUpdate: widget.onUpdate,
+        onDelete: widget.onDelete,
+        onNotify: widget.onNotify,
+        onSavedDate: (d) {
+          if (mounted) setState(() => selectedDate = d);
         },
-      ),
-    ).then((_) {
-      if (!saving && !done.isCompleted) done.complete(false);
-    });
-    return done.future;
-  }
+        editing: editing,
+        presetEmp: presetEmp,
+        presetType: presetType,
+        presetTaskUnit: presetTaskUnit,
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -10539,6 +10651,264 @@ class _DailyTabState extends State<DailyTab> {
 
 // ==================== 2. WEEKLY TAB ====================
 
+/// v21: تطبيق تعديل خانة جوكر يدوي على بيانات أسبوع (نفس منطق شاشة الأسبوع:
+/// علامة يدوية + تبديل جوكر التناوب + تنبيهات الأماكن الثابتة).
+void applyJokerCellValue({
+  required Map<String, Map<String, String>> data,
+  required int dayIndex,
+  required String jokerName,
+  required String val,
+  required List<String> jokerNames,
+  required void Function(String, {bool isError}) onNotify,
+}) {
+data['$dayIndex'] ??= {};
+data['$dayIndex']![jokerName] = val;
+markManualCell(data, dayIndex, jokerName); // v8
+if (sameShort(jokerName, currentRules.moharamBasic)) {
+  String? moharamJokerKey;
+  for (final k in jokerNames) {
+    if (sameShort(k, currentRules.moharamJoker)) {
+      moharamJokerKey = k;
+      break;
+    }
+  }
+  if (moharamJokerKey != null) {
+    final curMoharamJoker = (data['$dayIndex']![moharamJokerKey] ?? '').trim();
+    final canAutoSwitch = curMoharamJoker.isEmpty ||
+        curMoharamJoker == currentRules.moharamAltUnit ||
+        curMoharamJoker == currentRules.moharamUnit ||
+        curMoharamJoker == '${currentRules.moharamUnit} (تغطية)' ||
+        curMoharamJoker == 'دعم وتغطيات' ||
+        curMoharamJoker == 'احتياطي';
+    if (canAutoSwitch) {
+      final moharamBasicInMoharam = val != 'إجازة' &&
+          matchUnitKeyGlobal(val) == currentRules.moharamUnit;
+      data['$dayIndex']![moharamJokerKey] = moharamBasicInMoharam
+          ? currentRules.moharamAltUnit
+          : '${currentRules.moharamUnit} (تغطية)';
+    }
+  }
+}
+// v9: جوكر كارته بوحدة ثابتة اتنقل لمكان تاني بإيدك ← تنبيه (زي الجوكر المثبت زمان)
+for (final c in currentRules.custom) {
+  if (c.type != kRuleJokerCard || !c.enabled || !sameShort(c.person, jokerName)) continue;
+  if (c.units.length != 1 || c.dayOf(0) != 0) break;
+  final k = matchUnitKeyGlobal(val) ?? val;
+  final spots = [c.units.first, if (c.unit.trim().isNotEmpty) c.unit]
+      .map((u) => matchUnitKeyGlobal(u) ?? u);
+  final okSpot = val == 'إجازة' ||
+      val.contains('(') ||
+      spots.any((u) => normalizeAr(u) == normalizeAr(k));
+  if (!okSpot) {
+    onNotify(
+        'تنبيه: ${shortName(c.person)} مكانه ${spots.join(' و')} — النقل لمكان تاني للضرورة بس',
+        isError: true);
+  }
+  break;
+}
+if (sameShort(jokerName, currentRules.montazaJoker)) {
+  final k = matchUnitKeyGlobal(val);
+  final okSpot = val == 'إجازة' ||
+      k == currentRules.montazaJokerUnit ||
+      k == currentRules.montazaJokerAltUnit;
+  if (!okSpot) {
+    onNotify(
+        'تنبيه: ${shortName(currentRules.montazaJoker)} أماكنه ${currentRules.montazaJokerUnit} و${currentRules.montazaJokerAltUnit} — النقل لمكان تاني للضرورة فقط',
+        isError: true);
+  }
+}
+            
+}
+
+/// v21: تعديل وحدة المشرف في يوم — نفس الشاشة، دالة عامة (الأسبوع + الملف الشخصي).
+Future<bool> showSupervisorDayDialog(
+  BuildContext context, {
+  required DateTime date,
+  required String currentUnit,
+  required Future<void> Function(String unit) onSave,
+}) async {
+    final ctrl = TextEditingController(text: currentUnit);
+  final dt = date;
+
+  final saved = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setD) => AlertDialog(
+        backgroundColor: kcSurf,
+        title: Text(
+          'خط سير المشرف - ${weekdayName(dt)}',
+          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+        ),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: ctrl,
+                  decoration: const InputDecoration(
+                    labelText: 'اكتب الوحدة أو اختر من القائمة',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [...uiUnitNames, 'إجازة'].map((u) {
+                    final selected = ctrl.text.trim() == u;
+                    return ChoiceChip(
+                      label: Text(u, style: const TextStyle(fontSize: 12.5)),
+                      selected: selected,
+                      selectedColor: u == 'إجازة'
+                          ? kcRed
+                          : kcInfo,
+                      onSelected: (_) => setD(() => ctrl.text = u),
+                    );
+                  }).toList(),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('إلغاء')),
+          FilledButton(
+            onPressed: () async {
+              Navigator.pop(ctx, true);
+              await onSave(ctrl.text.trim());
+            },
+            child: const Text('حفظ'),
+          ),
+        ],
+      ),
+    ),
+  );
+  return saved == true;
+}
+
+/// v21: تعديل خانة جوكر في يوم — نفس الشاشة، دالة عامة (الأسبوع + الملف الشخصي).
+Future<bool> showJokerCellDialog(
+  BuildContext context, {
+  required DateTime date,
+  required String jokerName,
+  required String currentVal,
+  required Future<void> Function(String val) onSave,
+}) async {
+  final ctrl = TextEditingController(text: currentVal);
+  bool isCoverage = currentVal.contains('(تغطية)');
+  final quickOptions = [...uiUnitNames, 'احتياطي', 'إجازة'];
+
+  final saved = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setD) => AlertDialog(
+        backgroundColor: kcSurf,
+        title: Text(
+          '$jokerName (${weekdayName(date)})',
+          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+        ),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: ctrl,
+                  decoration: InputDecoration(
+                    labelText: 'اكتب الوحدة أو اختر من القائمة',
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(
+                      icon: const Icon(Icons.clear_rounded, size: 18),
+                      onPressed: () => setD(() {
+                        ctrl.clear();
+                        isCoverage = false;
+                      }),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                CheckboxListTile(
+                  value: isCoverage,
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  activeColor: kcAmber,
+                  title: const Text('إضافة كلمة (تغطية)',
+                      style: TextStyle(fontSize: 13)),
+                  onChanged: (v) {
+                    setD(() {
+                      isCoverage = v ?? false;
+                      final clean =
+                          ctrl.text.replaceAll('(تغطية)', '').trim();
+                      if (clean.isNotEmpty && clean != 'إجازة') {
+                        ctrl.text = isCoverage ? '$clean (تغطية)' : clean;
+                      }
+                    });
+                  },
+                ),
+                Divider(color: kcT12),
+                Padding(
+                  padding: EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    'اختر سريعاً من الوحدات:',
+                    style: TextStyle(fontSize: 12.5, color: kcT70),
+                  ),
+                ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: quickOptions.map((u) {
+                    final cleanCurrent =
+                        ctrl.text.replaceAll('(تغطية)', '').trim();
+                    final selected = cleanCurrent == u;
+                    final isLeaveBtn = u == 'إجازة';
+                    return ChoiceChip(
+                      label: Text(u, style: const TextStyle(fontSize: 12.5)),
+                      selected: selected,
+                      selectedColor: isLeaveBtn
+                          ? kcRed
+                          : kcPri,
+                      onSelected: (_) {
+                        setD(() {
+                          if (isLeaveBtn) {
+                            isCoverage = false;
+                            ctrl.text = 'إجازة';
+                          } else {
+                            ctrl.text = isCoverage ? '$u (تغطية)' : u;
+                          }
+                        });
+                      },
+                    );
+                  }).toList(),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('إلغاء')),
+          FilledButton(
+            onPressed: () async {
+              Navigator.pop(ctx, true);
+              await onSave(ctrl.text.trim());
+            },
+            child: const Text('حفظ'),
+          ),
+        ],
+      ),
+    ),
+  );
+  return saved == true;
+}
+
 class WeeklyTab extends StatefulWidget {
   final List<Employee> employees;
   final List<DailyRecord> records;
@@ -10554,6 +10924,7 @@ class WeeklyTab extends StatefulWidget {
       onUpdateJokers;
   final Future<void> Function(String, List<SupervisorMove>) onUpdateSupervisors;
   final void Function(String, {bool isError}) onNotify;
+  final void Function(Employee)? onOpenProfile; // v21
 
   const WeeklyTab({
     super.key,
@@ -10570,6 +10941,7 @@ class WeeklyTab extends StatefulWidget {
     required this.onUpdateJokers,
     required this.onUpdateSupervisors,
     required this.onNotify,
+    this.onOpenProfile,
   });
 
   @override
@@ -11183,242 +11555,41 @@ class _WeeklyTabState extends State<WeeklyTab> {
   }
 
   void _editSupervisorDay(int dayIndex, List<SupervisorMove> list) {
-    final move = list[dayIndex];
-    final ctrl = TextEditingController(text: move.unit);
-    final dt = addDays(weekStart, dayIndex);
-
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setD) => AlertDialog(
-          backgroundColor: kcSurf,
-          title: Text(
-            'خط سير المشرف - ${weekdayName(dt)}',
-            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-          ),
-          content: SizedBox(
-            width: double.maxFinite,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  TextField(
-                    controller: ctrl,
-                    decoration: const InputDecoration(
-                      labelText: 'اكتب الوحدة أو اختر من القائمة',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [...uiUnitNames, 'إجازة'].map((u) {
-                      final selected = ctrl.text.trim() == u;
-                      return ChoiceChip(
-                        label: Text(u, style: const TextStyle(fontSize: 12.5)),
-                        selected: selected,
-                        selectedColor: u == 'إجازة'
-                            ? kcRed
-                            : kcInfo,
-                        onSelected: (_) => setD(() => ctrl.text = u),
-                      );
-                    }).toList(),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('إلغاء')),
-            FilledButton(
-              onPressed: () async {
-                final updated = List<SupervisorMove>.from(list);
-                updated[dayIndex] = SupervisorMove(
-                  date: formatDateIso(dt),
-                  supervisorName: widget.supervisorName,
-                  unit: ctrl.text.trim(),
-                  gov: teamGov(widget.employees),
-                );
-                Navigator.pop(ctx);
-                await widget.onUpdateSupervisors(weekKey, updated);
-              },
-              child: const Text('حفظ'),
-            ),
-          ],
-        ),
-      ),
+    showSupervisorDayDialog(
+      context,
+      date: addDays(weekStart, dayIndex),
+      currentUnit: list[dayIndex].unit,
+      onSave: (unit) async {
+        final updated = List<SupervisorMove>.from(list);
+        updated[dayIndex] = SupervisorMove(
+          date: formatDateIso(addDays(weekStart, dayIndex)),
+          supervisorName: widget.supervisorName,
+          unit: unit,
+          gov: teamGov(widget.employees),
+        );
+        await widget.onUpdateSupervisors(weekKey, updated);
+      },
     );
   }
 
   void _editCell(int dayIndex, String jokerName, String currentVal) {
-    final ctrl = TextEditingController(text: currentVal);
-    bool isCoverage = currentVal.contains('(تغطية)');
-    final quickOptions = [...uiUnitNames, 'احتياطي', 'إجازة'];
-
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setD) => AlertDialog(
-          backgroundColor: kcSurf,
-          title: Text(
-            '$jokerName (${weekdayName(addDays(weekStart, dayIndex))})',
-            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-          ),
-          content: SizedBox(
-            width: double.maxFinite,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  TextField(
-                    controller: ctrl,
-                    decoration: InputDecoration(
-                      labelText: 'اكتب الوحدة أو اختر من القائمة',
-                      border: const OutlineInputBorder(),
-                      suffixIcon: IconButton(
-                        icon: const Icon(Icons.clear_rounded, size: 18),
-                        onPressed: () => setD(() {
-                          ctrl.clear();
-                          isCoverage = false;
-                        }),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  CheckboxListTile(
-                    value: isCoverage,
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    activeColor: kcAmber,
-                    title: const Text('إضافة كلمة (تغطية)',
-                        style: TextStyle(fontSize: 13)),
-                    onChanged: (v) {
-                      setD(() {
-                        isCoverage = v ?? false;
-                        final clean =
-                            ctrl.text.replaceAll('(تغطية)', '').trim();
-                        if (clean.isNotEmpty && clean != 'إجازة') {
-                          ctrl.text = isCoverage ? '$clean (تغطية)' : clean;
-                        }
-                      });
-                    },
-                  ),
-                  Divider(color: kcT12),
-                  Padding(
-                    padding: EdgeInsets.only(bottom: 8),
-                    child: Text(
-                      'اختر سريعاً من الوحدات:',
-                      style: TextStyle(fontSize: 12.5, color: kcT70),
-                    ),
-                  ),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: quickOptions.map((u) {
-                      final cleanCurrent =
-                          ctrl.text.replaceAll('(تغطية)', '').trim();
-                      final selected = cleanCurrent == u;
-                      final isLeaveBtn = u == 'إجازة';
-                      return ChoiceChip(
-                        label: Text(u, style: const TextStyle(fontSize: 12.5)),
-                        selected: selected,
-                        selectedColor: isLeaveBtn
-                            ? kcRed
-                            : kcPri,
-                        onSelected: (_) {
-                          setD(() {
-                            if (isLeaveBtn) {
-                              isCoverage = false;
-                              ctrl.text = 'إجازة';
-                            } else {
-                              ctrl.text = isCoverage ? '$u (تغطية)' : u;
-                            }
-                          });
-                        },
-                      );
-                    }).toList(),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('إلغاء')),
-            FilledButton(
-              onPressed: () async {
-                final val = ctrl.text.trim();
-                final data = _getOrBuildWeek();
-                data['$dayIndex'] ??= {};
-                data['$dayIndex']![jokerName] = val;
-                markManualCell(data, dayIndex, jokerName); // v8
-                if (sameShort(jokerName, currentRules.moharamBasic)) {
-                  String? moharamJokerKey;
-                  for (final k in widget.jokerNames) {
-                    if (sameShort(k, currentRules.moharamJoker)) {
-                      moharamJokerKey = k;
-                      break;
-                    }
-                  }
-                  if (moharamJokerKey != null) {
-                    final curMoharamJoker = (data['$dayIndex']![moharamJokerKey] ?? '').trim();
-                    final canAutoSwitch = curMoharamJoker.isEmpty ||
-                        curMoharamJoker == currentRules.moharamAltUnit ||
-                        curMoharamJoker == currentRules.moharamUnit ||
-                        curMoharamJoker == '${currentRules.moharamUnit} (تغطية)' ||
-                        curMoharamJoker == 'دعم وتغطيات' ||
-                        curMoharamJoker == 'احتياطي';
-                    if (canAutoSwitch) {
-                      final moharamBasicInMoharam = val != 'إجازة' &&
-                          matchUnitKeyGlobal(val) == currentRules.moharamUnit;
-                      data['$dayIndex']![moharamJokerKey] = moharamBasicInMoharam
-                          ? currentRules.moharamAltUnit
-                          : '${currentRules.moharamUnit} (تغطية)';
-                    }
-                  }
-                }
-                // v9: جوكر كارته بوحدة ثابتة اتنقل لمكان تاني بإيدك ← تنبيه (زي الجوكر المثبت زمان)
-                for (final c in currentRules.custom) {
-                  if (c.type != kRuleJokerCard || !c.enabled || !sameShort(c.person, jokerName)) continue;
-                  if (c.units.length != 1 || c.dayOf(0) != 0) break;
-                  final k = matchUnitKeyGlobal(val) ?? val;
-                  final spots = [c.units.first, if (c.unit.trim().isNotEmpty) c.unit]
-                      .map((u) => matchUnitKeyGlobal(u) ?? u);
-                  final okSpot = val == 'إجازة' ||
-                      val.contains('(') ||
-                      spots.any((u) => normalizeAr(u) == normalizeAr(k));
-                  if (!okSpot) {
-                    widget.onNotify(
-                        'تنبيه: ${shortName(c.person)} مكانه ${spots.join(' و')} — النقل لمكان تاني للضرورة بس',
-                        isError: true);
-                  }
-                  break;
-                }
-                if (sameShort(jokerName, currentRules.montazaJoker)) {
-                  final k = matchUnitKeyGlobal(val);
-                  final okSpot = val == 'إجازة' ||
-                      k == currentRules.montazaJokerUnit ||
-                      k == currentRules.montazaJokerAltUnit;
-                  if (!okSpot) {
-                    widget.onNotify(
-                        'تنبيه: ${shortName(currentRules.montazaJoker)} أماكنه ${currentRules.montazaJokerUnit} و${currentRules.montazaJokerAltUnit} — النقل لمكان تاني للضرورة فقط',
-                        isError: true);
-                  }
-                }
-                Navigator.pop(ctx);
-                await widget.onUpdateJokers(weekKey, data);
-              },
-              child: const Text('حفظ'),
-            ),
-          ],
-        ),
-      ),
+    showJokerCellDialog(
+      context,
+      date: addDays(weekStart, dayIndex),
+      jokerName: jokerName,
+      currentVal: currentVal,
+      onSave: (val) async {
+        final data = _getOrBuildWeek();
+        applyJokerCellValue(
+          data: data,
+          dayIndex: dayIndex,
+          jokerName: jokerName,
+          val: val,
+          jokerNames: widget.jokerNames,
+          onNotify: widget.onNotify,
+        );
+        await widget.onUpdateJokers(weekKey, data);
+      },
     );
   }
 
@@ -11623,6 +11794,12 @@ class _WeeklyTabState extends State<WeeklyTab> {
                         ),
                       ),
                       onTap: () => _editCell(d, name, val),
+                      // v21: ضغطة طويلة على اسم الجوكر ← ملفه الشخصي
+                      onLongPress: () {
+                        final m = widget.employees
+                            .where((e) => samePerson(e.name, name));
+                        if (m.isNotEmpty) widget.onOpenProfile?.call(m.first);
+                      },
                     );
                   }).toList(),
                 ),
@@ -12287,6 +12464,291 @@ class _MonthlyTabState extends State<MonthlyTab> {
 
 // ==================== 4. TEAM & BULK PASTE TAB ====================
 
+/// تأكيد قبل مسح فرد — مع تحذير لو ليه سجلات في فترة التقفيل الحالية
+/// لأن مسحه بيخفي سجلاته من تقفيل الشهر وشيت ManPower.
+/// v21: تأكيد مسح فرد — نفس الشاشة، دالة عامة (التيم + الملف الشخصي).
+/// بيرجع true لو اتمسح فعلاً.
+Future<bool> confirmDeleteEmployeeDialog(
+  BuildContext context, {
+  required Employee e,
+  required List<Employee> employees,
+  required List<DailyRecord> records,
+  required Future<void> Function() onChanged,
+}) async {
+  final (from, to) = periodContaining(DateTime.now());
+  final periodCount = records.where((r) {
+    if (r.employeeId != e.id) return false;
+    final dt = DateTime.tryParse(r.date);
+    return dt != null && !dt.isBefore(from) && !dt.isAfter(to);
+  }).length;
+
+  final deleted = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: kcSurf,
+      title: const Text('تأكيد مسح الفرد',
+          style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+      content: Text(
+        'مسح ${e.name} (${e.unit})؟${periodCount > 0 ? '\n\nليه $periodCount سجل في فترة التقفيل الحالية — هيفضل في شيت ManPower لحد آخر يوم في الفترة (${formatDateIso(to)})، والفترة الجاية مش هيكون فيها.' : ''}',
+      ),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('إلغاء')),
+        FilledButton(
+          style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFDC2626)),
+          onPressed: () async {
+            Navigator.pop(ctx, true);
+            // v7: صورة صغيرة من بياناته عشان يفضل في ManPower لحد آخر الفترة
+            currentRules.mp.deleted.removeWhere((d) => d.id == e.id);
+            currentRules.mp.deleted.add(MpDeleted(
+                id: e.id,
+                name: e.name,
+                unit: e.unit,
+                gov: e.gov,
+                role: e.role,
+                deletedOn: formatDateIso(DateTime.now())));
+            employees.removeWhere((x) => x.id == e.id);
+            await onChanged();
+          },
+          child: const Text('مسح'),
+        ),
+      ],
+    ),
+  );
+  return deleted == true;
+}
+
+/// v21: تعديل بيانات فرد / إضافة فرد — نفس الشاشة، دالة عامة (التيم + الملف الشخصي).
+Future<void> showEditEmployeeDialog(
+  BuildContext context, {
+  Employee? emp,
+  required List<Employee> employees,
+  required List<DailyRecord> records,
+  required Map<String, Map<String, Map<String, String>>> weeklyJokers,
+  required Map<String, List<SupervisorMove>> weeklySupervisors,
+  required Future<void> Function() onChanged,
+}) async {
+  final nameCtrl = TextEditingController(text: emp?.name ?? '');
+  final unitCtrl = TextEditingController(text: emp?.unit ?? '');
+  final yr = DateTime.now().year;
+  final probe = emp ??
+      Employee(
+          id: '_new',
+          name: '',
+          unit: '',
+          role: 'أساسي',
+          annualBalance: appSettings.defAnnual,
+          casualBalance: appSettings.defCasual);
+  final annualCtrl =
+      TextEditingController(text: '${annualBalanceFor(probe, yr)}');
+  final casualCtrl =
+      TextEditingController(text: '${casualBalanceFor(probe, yr)}');
+  bool applyAll = false;
+  String role = emp?.role ?? 'أساسي';
+  bool inJokerTable = emp?.showInJokerTable ?? isJokerRole(role);
+
+  showDialog(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setD) => AlertDialog(
+        backgroundColor: kcSurf,
+        title: Text(emp == null ? 'إضافة فرد جديد' : 'تعديل بيانات'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(
+                      labelText: 'الاسم الكامل',
+                      border: OutlineInputBorder()),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: unitCtrl,
+                  decoration: InputDecoration(
+                    labelText: 'الوحدة / الفرع (اكتب أو اختر)',
+                    border: const OutlineInputBorder(),
+                    suffixIcon: PopupMenuButton<String>(
+                      tooltip: 'اختر من القائمة',
+                      icon: const Icon(Icons.arrow_drop_down_circle_outlined),
+                      onSelected: (v) => setD(() => unitCtrl.text = v),
+                      itemBuilder: (_) => orderedUnits(teamUnitNames)
+                          .map((u) => PopupMenuItem(value: u, child: Text(u)))
+                          .toList(),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: orderedUnits(teamUnitNames).map((u) {
+                    final selected = unitCtrl.text.trim() == u;
+                    return ChoiceChip(
+                      label: Text(u, style: const TextStyle(fontSize: 12.5)),
+                      selected: selected,
+                      selectedColor: kcPri,
+                      onSelected: (_) => setD(() => unitCtrl.text = u),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  value: ['أساسي', 'جوكر', kRoleTempJoker, 'مشرف'].contains(role)
+                      ? role
+                      : 'أساسي',
+                  decoration: const InputDecoration(
+                      labelText: 'الوظيفة', border: OutlineInputBorder()),
+                  items: ['أساسي', 'جوكر', kRoleTempJoker, 'مشرف']
+                      .map((r) => DropdownMenuItem(value: r, child: Text(r)))
+                      .toList(),
+                  onChanged: (v) => setD(() {
+                    role = v ?? 'أساسي';
+                    if (isJokerRole(role)) inJokerTable = true;
+                  }),
+                ),
+                if (role == kRoleTempJoker)
+                  Padding(
+                    padding: EdgeInsets.only(top: 6),
+                    child: Text(
+                        'جوكر مؤقت: بيظهر في جدول الجواكر وشيت التشغيل بس، ومبيدخلش شيت الجواكر للشركة.',
+                        style: TextStyle(fontSize: 12.5, color: kcAmber)),
+                  ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: annualCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: InputDecoration(
+                          labelText: 'رصيد اعتيادي $yr',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: casualCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: InputDecoration(
+                          labelText: 'رصيد عارضة $yr',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                CheckboxListTile(
+                  value: applyAll,
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: Text('طبّق نفس الرصيد على كل الموظفين ($yr)',
+                      style: const TextStyle(fontSize: 12.5)),
+                  subtitle: Text(
+                      'اللي ليهم رصيد خاص (الأقدم) بيفضل رصيدهم زي ما هو',
+                      style: TextStyle(fontSize: 12.5, color: kcT54)),
+                  onChanged: (v) => setD(() => applyAll = v ?? false),
+                ),
+                const SizedBox(height: 4),
+                SwitchListTile(
+                  value: inJokerTable,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('إظهار في جدول الجواكر الأسبوعي',
+                      style: TextStyle(fontSize: 13)),
+                  onChanged: (v) => setD(() => inJokerTable = v),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('إلغاء')),
+          FilledButton(
+            onPressed: () async {
+              if (nameCtrl.text.trim().isEmpty) return;
+              final ann = int.tryParse(annualCtrl.text.trim()) ??
+                  annualBalanceFor(probe, yr);
+              final cas = int.tryParse(casualCtrl.text.trim()) ??
+                  casualBalanceFor(probe, yr);
+              Employee target;
+              if (emp == null) {
+                target = Employee(
+                  id: DateTime.now().millisecondsSinceEpoch.toString(),
+                  name: nameCtrl.text.trim(),
+                  unit: unitCtrl.text.trim(),
+                  role: role,
+                  showInJokerTable: inJokerTable,
+                  gov: teamGov(employees),
+                  annualBalance: appSettings.defAnnual,
+                  casualBalance: appSettings.defCasual,
+                );
+                employees.add(target);
+              } else {
+                target = emp;
+                final oldShort = shortName(emp.name);
+                final newShort = shortName(nameCtrl.text.trim());
+                if (!sameShort(oldShort, newShort)) {
+                  // تغيير الاسم: السجلات والقواعد بتتنقل للاسم الجديد
+                  for (final r in records) {
+                    if (r.employeeId == emp.id) r.employeeName = newShort;
+                    if (r.coveredBy.isNotEmpty &&
+                        sameShort(r.coveredBy, oldShort)) {
+                      r.coveredBy = newShort;
+                    }
+                  }
+                  currentRules.renamePerson(oldShort, newShort);
+                  // v12: والأسابيع المحفوظة (مفاتيحها أسماء الجواكر) وجدول المشرف
+                  // يتنقلوا للاسم الجديد — زي ما بيحصل عند تغيير اسم الوحدة.
+                  for (final wk in weeklyJokers.values) {
+                    for (final day in wk.values) {
+                      for (final k in day.keys.toList()) {
+                        if (sameShort(k, oldShort)) {
+                          final v = day.remove(k);
+                          if (v != null) day[newShort] = v;
+                        }
+                      }
+                    }
+                  }
+                  for (final list in weeklySupervisors.values) {
+                    for (final m in list) {
+                      if (sameShort(m.supervisorName, oldShort)) {
+                        m.supervisorName = newShort;
+                      }
+                    }
+                  }
+                }
+                emp.name = nameCtrl.text.trim();
+                emp.unit = unitCtrl.text.trim();
+                emp.role = role;
+                emp.showInJokerTable = inJokerTable;
+              }
+              setEmployeeYearBalance(target, yr, ann, cas,
+                  applyToAll: applyAll);
+              Navigator.pop(ctx);
+              await onChanged();
+            },
+            child: const Text('حفظ'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+
 class TeamTab extends StatefulWidget {
   final List<Employee> employees;
   final List<DailyRecord> records;
@@ -12304,6 +12766,7 @@ class TeamTab extends StatefulWidget {
   final Future<void> Function()? onOpenSettings;
   final void Function(String, {bool isError}) onNotify;
   final Future<void> Function(Employee)? onQuickLeave; // v17
+  final void Function(Employee)? onOpenProfile; // v21
 
   const TeamTab({
     super.key,
@@ -12323,6 +12786,7 @@ class TeamTab extends StatefulWidget {
     this.onOpenSettings,
     required this.onNotify,
     this.onQuickLeave,
+    this.onOpenProfile,
   });
 
   @override
@@ -12398,271 +12862,24 @@ class _TeamTabState extends State<TeamTab> {
     );
   }
 
-  /// تأكيد قبل مسح فرد — مع تحذير لو ليه سجلات في فترة التقفيل الحالية
-  /// لأن مسحه بيخفي سجلاته من تقفيل الشهر وشيت ManPower.
-  void _confirmDeleteEmployee(Employee e) {
-    final (from, to) = periodContaining(DateTime.now());
-    final periodCount = widget.records.where((r) {
-      if (r.employeeId != e.id) return false;
-      final dt = DateTime.tryParse(r.date);
-      return dt != null && !dt.isBefore(from) && !dt.isAfter(to);
-    }).length;
+  void _confirmDeleteEmployee(Employee e) => confirmDeleteEmployeeDialog(
+        context,
+        e: e,
+        employees: widget.employees,
+        records: widget.records,
+        onChanged: widget.onChanged,
+      );
 
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: kcSurf,
-        title: const Text('تأكيد مسح الفرد',
-            style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-        content: Text(
-          'مسح ${e.name} (${e.unit})؟${periodCount > 0 ? '\n\nليه $periodCount سجل في فترة التقفيل الحالية — هيفضل في شيت ManPower لحد آخر يوم في الفترة (${formatDateIso(to)})، والفترة الجاية مش هيكون فيها.' : ''}',
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('إلغاء')),
-          FilledButton(
-            style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFFDC2626)),
-            onPressed: () async {
-              Navigator.pop(ctx);
-              // v7: صورة صغيرة من بياناته عشان يفضل في ManPower لحد آخر الفترة
-              currentRules.mp.deleted.removeWhere((d) => d.id == e.id);
-              currentRules.mp.deleted.add(MpDeleted(
-                  id: e.id,
-                  name: e.name,
-                  unit: e.unit,
-                  gov: e.gov,
-                  role: e.role,
-                  deletedOn: formatDateIso(DateTime.now())));
-              widget.employees.removeWhere((x) => x.id == e.id);
-              await widget.onChanged();
-            },
-            child: const Text('مسح'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _openEditEmployee(BuildContext context, {Employee? emp}) {
-    final nameCtrl = TextEditingController(text: emp?.name ?? '');
-    final unitCtrl = TextEditingController(text: emp?.unit ?? '');
-    final yr = DateTime.now().year;
-    final probe = emp ??
-        Employee(
-            id: '_new',
-            name: '',
-            unit: '',
-            role: 'أساسي',
-            annualBalance: appSettings.defAnnual,
-            casualBalance: appSettings.defCasual);
-    final annualCtrl =
-        TextEditingController(text: '${annualBalanceFor(probe, yr)}');
-    final casualCtrl =
-        TextEditingController(text: '${casualBalanceFor(probe, yr)}');
-    bool applyAll = false;
-    String role = emp?.role ?? 'أساسي';
-    bool inJokerTable = emp?.showInJokerTable ?? isJokerRole(role);
-
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setD) => AlertDialog(
-          backgroundColor: kcSurf,
-          title: Text(emp == null ? 'إضافة فرد جديد' : 'تعديل بيانات'),
-          content: SizedBox(
-            width: double.maxFinite,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  TextField(
-                    controller: nameCtrl,
-                    decoration: const InputDecoration(
-                        labelText: 'الاسم الكامل',
-                        border: OutlineInputBorder()),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: unitCtrl,
-                    decoration: InputDecoration(
-                      labelText: 'الوحدة / الفرع (اكتب أو اختر)',
-                      border: const OutlineInputBorder(),
-                      suffixIcon: PopupMenuButton<String>(
-                        tooltip: 'اختر من القائمة',
-                        icon: const Icon(Icons.arrow_drop_down_circle_outlined),
-                        onSelected: (v) => setD(() => unitCtrl.text = v),
-                        itemBuilder: (_) => orderedUnits(teamUnitNames)
-                            .map((u) => PopupMenuItem(value: u, child: Text(u)))
-                            .toList(),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: orderedUnits(teamUnitNames).map((u) {
-                      final selected = unitCtrl.text.trim() == u;
-                      return ChoiceChip(
-                        label: Text(u, style: const TextStyle(fontSize: 12.5)),
-                        selected: selected,
-                        selectedColor: kcPri,
-                        onSelected: (_) => setD(() => unitCtrl.text = u),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    value: ['أساسي', 'جوكر', kRoleTempJoker, 'مشرف'].contains(role)
-                        ? role
-                        : 'أساسي',
-                    decoration: const InputDecoration(
-                        labelText: 'الوظيفة', border: OutlineInputBorder()),
-                    items: ['أساسي', 'جوكر', kRoleTempJoker, 'مشرف']
-                        .map((r) => DropdownMenuItem(value: r, child: Text(r)))
-                        .toList(),
-                    onChanged: (v) => setD(() {
-                      role = v ?? 'أساسي';
-                      if (isJokerRole(role)) inJokerTable = true;
-                    }),
-                  ),
-                  if (role == kRoleTempJoker)
-                    Padding(
-                      padding: EdgeInsets.only(top: 6),
-                      child: Text(
-                          'جوكر مؤقت: بيظهر في جدول الجواكر وشيت التشغيل بس، ومبيدخلش شيت الجواكر للشركة.',
-                          style: TextStyle(fontSize: 12.5, color: kcAmber)),
-                    ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: annualCtrl,
-                          keyboardType: TextInputType.number,
-                          decoration: InputDecoration(
-                            labelText: 'رصيد اعتيادي $yr',
-                            border: OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextField(
-                          controller: casualCtrl,
-                          keyboardType: TextInputType.number,
-                          decoration: InputDecoration(
-                            labelText: 'رصيد عارضة $yr',
-                            border: OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  CheckboxListTile(
-                    value: applyAll,
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    controlAffinity: ListTileControlAffinity.leading,
-                    title: Text('طبّق نفس الرصيد على كل الموظفين ($yr)',
-                        style: const TextStyle(fontSize: 12.5)),
-                    subtitle: Text(
-                        'اللي ليهم رصيد خاص (الأقدم) بيفضل رصيدهم زي ما هو',
-                        style: TextStyle(fontSize: 12.5, color: kcT54)),
-                    onChanged: (v) => setD(() => applyAll = v ?? false),
-                  ),
-                  const SizedBox(height: 4),
-                  SwitchListTile(
-                    value: inJokerTable,
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('إظهار في جدول الجواكر الأسبوعي',
-                        style: TextStyle(fontSize: 13)),
-                    onChanged: (v) => setD(() => inJokerTable = v),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('إلغاء')),
-            FilledButton(
-              onPressed: () async {
-                if (nameCtrl.text.trim().isEmpty) return;
-                final ann = int.tryParse(annualCtrl.text.trim()) ??
-                    annualBalanceFor(probe, yr);
-                final cas = int.tryParse(casualCtrl.text.trim()) ??
-                    casualBalanceFor(probe, yr);
-                Employee target;
-                if (emp == null) {
-                  target = Employee(
-                    id: DateTime.now().millisecondsSinceEpoch.toString(),
-                    name: nameCtrl.text.trim(),
-                    unit: unitCtrl.text.trim(),
-                    role: role,
-                    showInJokerTable: inJokerTable,
-                    gov: teamGov(widget.employees),
-                    annualBalance: appSettings.defAnnual,
-                    casualBalance: appSettings.defCasual,
-                  );
-                  widget.employees.add(target);
-                } else {
-                  target = emp;
-                  final oldShort = shortName(emp.name);
-                  final newShort = shortName(nameCtrl.text.trim());
-                  if (!sameShort(oldShort, newShort)) {
-                    // تغيير الاسم: السجلات والقواعد بتتنقل للاسم الجديد
-                    for (final r in widget.records) {
-                      if (r.employeeId == emp.id) r.employeeName = newShort;
-                      if (r.coveredBy.isNotEmpty &&
-                          sameShort(r.coveredBy, oldShort)) {
-                        r.coveredBy = newShort;
-                      }
-                    }
-                    currentRules.renamePerson(oldShort, newShort);
-                    // v12: والأسابيع المحفوظة (مفاتيحها أسماء الجواكر) وجدول المشرف
-                    // يتنقلوا للاسم الجديد — زي ما بيحصل عند تغيير اسم الوحدة.
-                    for (final wk in widget.weeklyJokers.values) {
-                      for (final day in wk.values) {
-                        for (final k in day.keys.toList()) {
-                          if (sameShort(k, oldShort)) {
-                            final v = day.remove(k);
-                            if (v != null) day[newShort] = v;
-                          }
-                        }
-                      }
-                    }
-                    for (final list in widget.weeklySupervisors.values) {
-                      for (final m in list) {
-                        if (sameShort(m.supervisorName, oldShort)) {
-                          m.supervisorName = newShort;
-                        }
-                      }
-                    }
-                  }
-                  emp.name = nameCtrl.text.trim();
-                  emp.unit = unitCtrl.text.trim();
-                  emp.role = role;
-                  emp.showInJokerTable = inJokerTable;
-                }
-                setEmployeeYearBalance(target, yr, ann, cas,
-                    applyToAll: applyAll);
-                Navigator.pop(ctx);
-                await widget.onChanged();
-              },
-              child: const Text('حفظ'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  void _openEditEmployee(BuildContext context, {Employee? emp}) =>
+      showEditEmployeeDialog(
+        context,
+        emp: emp,
+        employees: widget.employees,
+        records: widget.records,
+        weeklyJokers: widget.weeklyJokers,
+        weeklySupervisors: widget.weeklySupervisors,
+        onChanged: widget.onChanged,
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -12726,7 +12943,10 @@ class _TeamTabState extends State<TeamTab> {
             );
           }),
           isThreeLine: true,
-          onTap: () => _openEditEmployee(context, emp: e),
+          // v21: الضغط على الموظف يفتح ملفه الشخصي (التعديل من جواه)
+          onTap: () => widget.onOpenProfile != null
+              ? widget.onOpenProfile!(e)
+              : _openEditEmployee(context, emp: e),
           onLongPress: widget.onQuickLeave == null || e.role == 'مشرف'
               ? null
               : () => widget.onQuickLeave!(e), // v17
@@ -12968,6 +13188,1331 @@ class _TeamTabState extends State<TeamTab> {
     );
   }
 }
+
+// ==================== v21: الملف الشخصي للموظف ====================
+// الضغط على موظف (من التيم، أو ضغطة طويلة على جوكر/خانة أسبوع، أو من
+// شاشة المتواجدين) يفتح صفحة واحدة فيها: بياناته، إجازاته (اللي فاتت
+// واللي جاية)، تحركاته لو جوكر/جوكر مؤقت/تناوب/مشرف، القواعد المرتبط
+// بيها، ومكانه الأسبوع ده والجاي — وكل حاجة قابلة للتعديل من هنا بنفس
+// شاشات وحفظ التطبيق (مفيش بيانات موازية).
+
+/// قاعدة مرتبطة بالموظف (للعرض في الملف الشخصي + فتح محررها).
+class ProfileRuleRef {
+  final String group; // جوكر / مشرف / عام
+  final String cardKey; // مفتاح الكارت في شاشة القواعد (jc|.. / cr|.. / b|.. / x|..)
+  final String title;
+  final String summary;
+  final bool enabled;
+  final CustomRule? custom; // لو قاعدة إضافية (للحذف من others/members)
+  const ProfileRuleRef({
+    required this.group,
+    required this.cardKey,
+    required this.title,
+    required this.summary,
+    this.enabled = true,
+    this.custom,
+  });
+}
+
+/// كل القواعد اللي الموظف مذكور فيها (إضافية + أساسية + نسخ إضافية +
+/// قواعد وحدته العامة). من البيانات بس.
+List<ProfileRuleRef> profileRulesFor(Employee e, TeamRules r) {
+  final out = <ProfileRuleRef>[];
+  bool me(String n) => n.trim().isNotEmpty && sameShort(n, e.name);
+  bool anyMe(Iterable<String> ns) => ns.any(me);
+
+  for (final c in r.custom) {
+    if (!c.allNames.any(me)) continue;
+    out.add(ProfileRuleRef(
+      group: customRuleTarget(c.type),
+      cardKey: c.type == kRuleJokerCard ? 'jc|${c.id}' : 'cr|${c.id}',
+      title: (kCustomRuleTypeLabels[c.type] ?? c.type).split(':').first,
+      summary: c.describe,
+      enabled: c.enabled,
+      custom: c,
+    ));
+  }
+
+  void builtin(String key, bool hit, String summary) {
+    if (!hit || !r.isOn(key)) return;
+    out.add(ProfileRuleRef(
+      group: kBuiltinTarget[key] ?? kTypeGeneral,
+      cardKey: 'b|$key',
+      title: kBuiltinLabels[key] ?? key,
+      summary: summary,
+    ));
+  }
+
+  final compIdx = r.companyJokers.indexWhere(me);
+  builtin(kBCompany, compIdx >= 0,
+      'من جواكر شيت الشركة (ترتيبه ${compIdx + 1} من ${r.companyJokers.length})');
+  builtin(
+      kBAjami,
+      me(r.ajamiJoker) || anyMe(r.ajamiChain),
+      me(r.ajamiJoker)
+          ? 'مثبت في ${r.ajamiJokerUnit}${r.ajamiJokerAltUnit.isEmpty ? '' : ' / ${r.ajamiJokerAltUnit}'}'
+              '${r.ajamiChain.isEmpty ? '' : ' — بدلاؤه: ${r.ajamiChain.map(shortName).join('، ')}'}'
+          : 'بديل لـ${shortName(r.ajamiJoker)} وقت إجازته (وحدته ${r.ajamiJokerUnit})');
+  builtin(kBAbis, me(r.abisJoker),
+      'وحدته ${r.abisJokerBase} — بيغطي وقت الإجازة: ${r.abisJokerCovers.join('، ')}');
+  builtin(
+      kBMoharam,
+      me(r.moharamJoker) || me(r.moharamBasic),
+      me(r.moharamJoker)
+          ? 'مربوط بـ${shortName(r.moharamBasic)} في ${r.moharamUnit} — تناوب مع ${r.moharamAltUnit}'
+              '${r.moharamJokerCovers.isEmpty ? '' : ' — بيغطي: ${r.moharamJokerCovers.join('، ')}'}'
+          : 'الجوكر ${shortName(r.moharamJoker)} مربوط بيه في ${r.moharamUnit}');
+  builtin(kBMontaza, me(r.montazaJoker),
+      'مثبت في ${r.montazaJokerUnit}${r.montazaJokerAltUnit.isEmpty ? '' : ' / ${r.montazaJokerAltUnit}'} طول ما فيها أساسي واحد');
+  builtin(
+      kBRotation,
+      me(r.rotationLead) || anyMe(r.partners),
+      'تناوب بين ${r.rotUnitA} و${r.rotUnitB} مع '
+          '${[r.rotationLead, ...r.partners].where((n) => !me(n)).map(shortName).join('، ')} — بيقعد أساسي في وحدته');
+  builtin(kBSupAvoid, me(r.supAvoidJoker),
+      'المشرف ميروحش ${r.supAvoidUnit} يوم ما هو فيها');
+  builtin(kBSupFollow, me(r.supFollowJoker),
+      'لو هو برة وحدته المشرف يروح ${r.supFollowUnit}');
+  builtin(kBSaturday, me(r.saturdayAbisName),
+      'السبت المشرف ميروحش وحدته طول ما هو فيها');
+
+  // نسخ إضافية (تناوب / مربوط بأساسي)
+  final rotExtra = r.extraInstances[kBRotation] ?? const [];
+  for (var i = 0; i < rotExtra.length; i++) {
+    final m = rotExtra[i];
+    final lead = '${m['rotationLead'] ?? ''}';
+    final partners =
+        ((m['partners'] as List?) ?? const []).map((x) => '$x').toList();
+    if (!me(lead) && !anyMe(partners)) continue;
+    out.add(ProfileRuleRef(
+      group: kTypeJoker,
+      cardKey: 'x|$kBRotation|$i',
+      title: '${kBuiltinLabels[kBRotation]} (${i + 2})',
+      summary:
+          'تناوب بين ${m['rotUnitA'] ?? ''} و${m['rotUnitB'] ?? ''} — بيقعد أساسي في وحدته',
+    ));
+  }
+  final mohExtra = r.extraInstances[kBMoharam] ?? const [];
+  for (var i = 0; i < mohExtra.length; i++) {
+    final m = mohExtra[i];
+    if (!me('${m['moharamJoker'] ?? ''}') &&
+        !me('${m['moharamBasic'] ?? ''}')) {
+      continue;
+    }
+    out.add(ProfileRuleRef(
+      group: kTypeJoker,
+      cardKey: 'x|$kBMoharam|$i',
+      title: '${kBuiltinLabels[kBMoharam]} (${i + 2})',
+      summary:
+          'الجوكر ${shortName('${m['moharamJoker'] ?? ''}')} مربوط بـ${shortName('${m['moharamBasic'] ?? ''}')} في ${m['moharamUnit'] ?? ''}',
+    ));
+  }
+
+  // قواعد عامة على وحدته
+  final uk = matchUnitKeyGlobal(e.unit);
+  if (uk != null && r.isOn(kBHeadcount)) {
+    final req = r.headcount[uk];
+    final single = r.singleUnits.any((u) => normalizeAr(u) == normalizeAr(uk));
+    if (req != null || single) {
+      out.add(ProfileRuleRef(
+        group: kTypeGeneral,
+        cardKey: 'b|$kBHeadcount',
+        title: kBuiltinLabels[kBHeadcount]!,
+        summary:
+            'وحدته $uk: العدد المطلوب ${r.requiredIn(uk)}${single ? ' — وحدة فرد واحد' : ''}',
+      ));
+    }
+  }
+  final closures = r.closureRules();
+  for (var i = 0; i < closures.length; i++) {
+    final m = closures[i];
+    final cu = '${m['closureUnit'] ?? ''}';
+    final mv = '${m['closureMoveTo'] ?? ''}';
+    final wd = m['closureWeekday'] is int
+        ? m['closureWeekday'] as int
+        : int.tryParse('${m['closureWeekday'] ?? ''}') ?? DateTime.saturday;
+    final hit = uk != null &&
+        (normalizeAr(cu) == normalizeAr(uk) ||
+            normalizeAr(mv) == normalizeAr(uk));
+    if (!hit) continue;
+    out.add(ProfileRuleRef(
+      group: kTypeGeneral,
+      cardKey: i == 0 ? 'b|$kBClosure' : 'x|$kBClosure|${i - 1}',
+      title: kBuiltinLabels[kBClosure]!,
+      summary:
+          '$cu إجازة رسمية يوم ${arabicWeekdays[wd - 1]} وموظفينها بيروحوا $mv',
+    ));
+  }
+  return out;
+}
+
+/// سجلات الموظف كلها (إجازات/غياب/تكليف/تأخير/جزاء) الأحدث الأول.
+List<DailyRecord> profileRecordsFor(Employee e, List<DailyRecord> records) {
+  final out = records.where((r) => r.employeeId == e.id).toList()
+    ..sort((a, b) => b.date.compareTo(a.date));
+  return out;
+}
+
+/// إجازات/تكليفات لسه مجاش وقتها (بعد النهارده) الأقرب الأول.
+List<DailyRecord> profileUpcomingRecords(
+    Employee e, List<DailyRecord> records, DateTime today) {
+  final t = DateTime(today.year, today.month, today.day);
+  final out = records.where((r) {
+    if (r.employeeId != e.id) return false;
+    if (!isLeaveType(r.type) && r.type != 'تكليف') return false;
+    final d = DateTime.tryParse(r.date);
+    return d != null && DateTime(d.year, d.month, d.day).isAfter(t);
+  }).toList()
+    ..sort((a, b) => a.date.compareTo(b.date));
+  return out;
+}
+
+/// «بعد X يوم» بشكل طبيعي.
+String profileDaysLeftLabel(int days) {
+  if (days <= 0) return 'النهارده';
+  if (days == 1) return 'بكره';
+  if (days == 2) return 'بعد بكره';
+  if (days <= 10) return 'بعد $days أيام';
+  return 'بعد $days يوم';
+}
+
+/// تحرّك واحد للجوكر/المشرف (مشتق من الأسابيع المحفوظة والسجلات).
+class ProfileMove {
+  final DateTime date;
+  final String text;
+  final String kind; // cover | task | place | sup | reserve
+  final bool upcoming;
+  const ProfileMove(this.date, this.text, this.kind, this.upcoming);
+}
+
+/// تحركات الموظف: من جداول الأسابيع المحفوظة (خانته كل يوم) + تكليفاته
+/// وتغطياته المسجلة في اليومية + خط سير المشرف. الأسابيع اللي متسجلتش
+/// (اتولدت للعرض بس وماتحفظتش) مش بتظهر هنا.
+List<ProfileMove> profileMovements({
+  required Employee e,
+  required List<DailyRecord> records,
+  required Map<String, Map<String, Map<String, String>>> weeklyJokers,
+  required Map<String, List<SupervisorMove>> weeklySupervisors,
+  required DateTime today,
+}) {
+  final t = DateTime(today.year, today.month, today.day);
+  final out = <ProfileMove>[];
+  final seen = <String>{};
+  void add(DateTime d, String text, String kind) {
+    final key = '${formatDateIso(d)}|$text';
+    if (!seen.add(key)) return;
+    out.add(ProfileMove(d, text, kind, d.isAfter(t)));
+  }
+
+  bool me(String n) => n.trim().isNotEmpty && sameShort(n, e.name);
+
+  // من جداول الجواكر المحفوظة
+  weeklyJokers.forEach((wk, days) {
+    final sat = DateTime.tryParse(wk);
+    if (sat == null) return;
+    days.forEach((di, dayMap) {
+      final d = int.tryParse(di);
+      if (d == null || d < 0 || d > 5) return;
+      final date = addDays(sat, d);
+      for (final entry in dayMap.entries) {
+        if (!me(entry.key)) continue;
+        final val = entry.value.trim();
+        if (val.isEmpty || val == 'إجازة') continue;
+        if (val == 'احتياطي') {
+          add(date, 'احتياطي (مش متحرك)', 'reserve');
+          continue;
+        }
+        final isCover = val.contains('(تغطية)');
+        final unit = val.replaceAll('(تغطية)', '').trim();
+        // سبب التغطية لو معروف من سجلات اليوم
+        var reason = '';
+        for (final r in records) {
+          if (r.date != formatDateIso(date)) continue;
+          if (r.coveredBy.isNotEmpty && me(r.coveredBy)) {
+            reason = ' — تغطية ${r.type} ${appName(r.employeeName)}';
+            break;
+          }
+        }
+        if (reason.isEmpty && isCover) {
+          for (final r in records) {
+            if (r.date != formatDateIso(date) || !isLeaveType(r.type)) {
+              continue;
+            }
+            if (matchUnitKeyGlobal(r.unit) == matchUnitKeyGlobal(unit)) {
+              reason = ' — تغطية ${r.type} ${appName(r.employeeName)}';
+              break;
+            }
+          }
+        }
+        add(date, '${isCover ? 'غطّى' : 'في'} $unit$reason',
+            isCover ? 'cover' : 'place');
+      }
+    });
+  });
+
+  // تكليفات وتغطيات مسجلة في اليومية
+  for (final r in records) {
+    final d = DateTime.tryParse(r.date);
+    if (d == null) continue;
+    final date = DateTime(d.year, d.month, d.day);
+    if (r.employeeId == e.id && r.type == 'تكليف') {
+      final sub = r.penaltyReason.trim();
+      add(date, 'تكليف إلى ${r.unit}${sub.isEmpty ? '' : ' ($sub)'}', 'task');
+    }
+    if (r.coveredBy.isNotEmpty && me(r.coveredBy) && r.employeeId != e.id) {
+      add(date, 'غطّى مكان ${appName(r.employeeName)} في ${r.unit} (${r.type})',
+          'cover');
+    }
+  }
+
+  // خط سير المشرف
+  weeklySupervisors.forEach((wk, list) {
+    for (final m in list) {
+      if (!me(m.supervisorName) || m.unit.trim().isEmpty) continue;
+      final d = DateTime.tryParse(m.date);
+      if (d == null) continue;
+      add(DateTime(d.year, d.month, d.day), 'خط سير: ${m.unit}', 'sup');
+    }
+  });
+
+  out.sort((a, b) => b.date.compareTo(a.date));
+  return out;
+}
+
+class EmployeeProfileScreen extends StatefulWidget {
+  final String employeeId;
+  final List<Employee> employees;
+  final List<DailyRecord> records;
+  final List<String> jokerNames;
+  final String supervisorName;
+  final Map<String, Map<String, Map<String, String>>> weeklyJokers;
+  final Map<String, List<SupervisorMove>> weeklySupervisors;
+  final bool rotationSwapped;
+  final Future<void> Function() onChanged;
+  final Future<void> Function(DailyRecord) onAddRecord;
+  final Future<void> Function(List<DailyRecord>) onAddManyRecords;
+  final Future<void> Function(String, DailyRecord) onUpdateRecord;
+  final Future<void> Function(String) onDeleteRecord;
+  final Future<void> Function(String, Map<String, Map<String, String>>)
+      onUpdateJokers;
+  final Future<void> Function(String, List<SupervisorMove>) onUpdateSupervisors;
+  final Future<void> Function(String group, String cardKey) onOpenRules;
+  final void Function(String, {bool isError}) onNotify;
+
+  const EmployeeProfileScreen({
+    super.key,
+    required this.employeeId,
+    required this.employees,
+    required this.records,
+    required this.jokerNames,
+    required this.supervisorName,
+    required this.weeklyJokers,
+    required this.weeklySupervisors,
+    required this.rotationSwapped,
+    required this.onChanged,
+    required this.onAddRecord,
+    required this.onAddManyRecords,
+    required this.onUpdateRecord,
+    required this.onDeleteRecord,
+    required this.onUpdateJokers,
+    required this.onUpdateSupervisors,
+    required this.onOpenRules,
+    required this.onNotify,
+  });
+
+  @override
+  State<EmployeeProfileScreen> createState() => _EmployeeProfileScreenState();
+}
+
+class _EmployeeProfileScreenState extends State<EmployeeProfileScreen> {
+  bool _allLeaves = false;
+  bool _allMoves = false;
+  int _year = DateTime.now().year;
+
+  Employee? get _emp {
+    for (final e in widget.employees) {
+      if (e.id == widget.employeeId) return e;
+    }
+    return null;
+  }
+
+  DateTime get _today {
+    final n = DateTime.now();
+    return DateTime(n.year, n.month, n.day);
+  }
+
+  void _refresh() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _recordDialog(Employee e,
+      {DailyRecord? editing, String? presetType, DateTime? date}) async {
+    await showRecordDialog(
+      context,
+      employees: widget.employees,
+      records: widget.records,
+      jokerNames: widget.jokerNames,
+      weeklyJokers: widget.weeklyJokers,
+      rotationSwapped: widget.rotationSwapped,
+      initialDate: date ?? _today,
+      onAdd: widget.onAddRecord,
+      onAddMany: widget.onAddManyRecords,
+      onUpdate: widget.onUpdateRecord,
+      onDelete: widget.onDeleteRecord,
+      onNotify: widget.onNotify,
+      editing: editing,
+      presetEmp: e,
+      presetType: presetType,
+    );
+    _refresh();
+  }
+
+  Widget _head(String title, {Widget? trailing}) => Padding(
+        padding: const EdgeInsets.fromLTRB(4, 18, 4, 8),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(title,
+                  style: const TextStyle(
+                      fontSize: 16, fontWeight: FontWeight.bold)),
+            ),
+            if (trailing != null) trailing,
+          ],
+        ),
+      );
+
+  Widget _chip(String text, Color c) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+        decoration: BoxDecoration(
+          color: c.withValues(alpha: 0.16),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: c.withValues(alpha: 0.7)),
+        ),
+        child: Text(text,
+            style:
+                TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: c)),
+      );
+
+  Color _typeColor(String type) => type == 'تكليف'
+      ? kcOrange
+      : type == 'غياب' || type == 'جزاء إداري'
+          ? kcRed
+          : type == 'مرضي'
+              ? kcViolet
+              : type == 'تأخير'
+                  ? kcAmber
+                  : kcInfo;
+
+  Widget _recordRow(Employee e, DailyRecord r, {bool upcoming = false}) {
+    final d = DateTime.tryParse(r.date);
+    final daysLeft = d == null ? 0 : daysBetween(_today, d);
+    final sub = <String>[
+      if (r.unit.trim().isNotEmpty) r.unit,
+      if (r.coveredBy.trim().isNotEmpty) 'تغطية: ${appName(r.coveredBy)}',
+      if (r.type == 'تكليف' && r.penaltyReason.trim().isNotEmpty)
+        r.penaltyReason,
+      if (r.type != 'تكليف' && r.penaltyReason.trim().isNotEmpty)
+        r.penaltyReason,
+      if (r.notes.trim().isNotEmpty) r.notes,
+    ].join(' • ');
+    return Card(
+      color: kcSurf,
+      margin: const EdgeInsets.only(bottom: 6),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      child: ListTile(
+        dense: true,
+        leading: _chip(r.type, _typeColor(r.type)),
+        title: Text(
+          d == null
+              ? r.date
+              : '${weekdayName(d)} ${formatArabicDate(d)}'
+                  '${upcoming ? ' — ${profileDaysLeftLabel(daysLeft)}' : ''}',
+          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
+        ),
+        subtitle: sub.isEmpty
+            ? null
+            : Text(sub, style: TextStyle(fontSize: 12.5, color: kcT60)),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IconButton(
+              tooltip: 'تعديل',
+              visualDensity: VisualDensity.compact,
+              icon: Icon(Icons.edit_rounded, size: 19, color: kcInfo),
+              onPressed: () => _recordDialog(e, editing: r),
+            ),
+            IconButton(
+              tooltip: 'مسح',
+              visualDensity: VisualDensity.compact,
+              icon: Icon(Icons.delete_outline_rounded, size: 19, color: kcRed),
+              onPressed: () async {
+                await confirmDeleteRecordDialog(
+                    context, r, widget.onDeleteRecord);
+                _refresh();
+              },
+            ),
+          ],
+        ),
+        onTap: () => _recordDialog(e, editing: r),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final e = _emp;
+    if (e == null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('الملف الشخصي')),
+        body: const Center(child: Text('الموظف ده اتمسح من التيم')),
+      );
+    }
+    final rules = currentRules;
+    final isRotation = rules.isRotationPersonName(e.name);
+    final roleLabel = e.role == kRoleTempJoker
+        ? 'جوكر مؤقت'
+        : e.role == 'جوكر'
+            ? 'جوكر'
+            : e.role == 'مشرف'
+                ? 'مشرف'
+                : isRotation
+                    ? 'تناوب (أساسي)'
+                    : 'أساسي';
+    final mpUnit = manPowerUnitCell(ManPowerRow(
+        id: e.id, name: e.name, unit: e.unit, gov: e.gov, role: e.role));
+    final upcoming = profileUpcomingRecords(e, widget.records, _today);
+    final allRecs = profileRecordsFor(e, widget.records);
+    final pastRecs = allRecs.where((r) => !upcoming.contains(r)).toList();
+    final moves = profileMovements(
+      e: e,
+      records: widget.records,
+      weeklyJokers: widget.weeklyJokers,
+      weeklySupervisors: widget.weeklySupervisors,
+      today: _today,
+    );
+    final upMoves = moves.where((m) => m.upcoming).toList().reversed.toList();
+    final pastMoves = moves.where((m) => !m.upcoming).toList();
+    final myRules = profileRulesFor(e, rules);
+    CustomRule? jokerCard;
+    for (final c in rules.custom) {
+      if (c.type == kRuleJokerCard && sameShort(c.person, e.name)) {
+        jokerCard = c;
+        break;
+      }
+    }
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('الملف الشخصي — ${appName(e.name)}'),
+        actions: [
+          IconButton(
+            tooltip: 'كشف السنة (واتساب)',
+            icon: const Icon(Icons.receipt_long_rounded),
+            onPressed: () =>
+                showEmployeeStatement(context, e, widget.records),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 40),
+        children: [
+          // ---------- البيانات ----------
+          Card(
+            color: kcSurf,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      CircleAvatar(
+                        radius: 26,
+                        backgroundColor: isJokerRole(e.role)
+                            ? kcAmber.withValues(alpha: 0.22)
+                            : e.role == 'مشرف'
+                                ? kcInfo.withValues(alpha: 0.22)
+                                : kcPri.withValues(alpha: 0.22),
+                        child: Text(
+                          e.name.trim().isEmpty
+                              ? '؟'
+                              : e.name.trim().substring(0, 1),
+                          style: const TextStyle(
+                              fontSize: 20, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(e.name,
+                                style: const TextStyle(
+                                    fontSize: 18, fontWeight: FontWeight.bold)),
+                            const SizedBox(height: 4),
+                            Wrap(spacing: 6, runSpacing: 6, children: [
+                              _chip(roleLabel,
+                                  isJokerRole(e.role) ? kcAmber : kcPri),
+                              if (isRotation && isJokerRole(e.role))
+                                _chip('تناوب', kcInfo),
+                              if (e.showInJokerTable)
+                                _chip('في جدول الجواكر', kcT60),
+                            ]),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    'الوحدة: ${e.unit.isEmpty ? '—' : e.unit}'
+                    '${e.gov.isEmpty ? '' : ' • المحافظة: ${e.gov}'}\n'
+                    'في شيت ManPower: ${e.name} — عمود الوحدة «$mpUnit»',
+                    style: TextStyle(fontSize: 13, color: kcT70, height: 1.5),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(spacing: 8, runSpacing: 8, children: [
+                    FilledButton.icon(
+                      onPressed: () async {
+                        await showEditEmployeeDialog(
+                          context,
+                          emp: e,
+                          employees: widget.employees,
+                          records: widget.records,
+                          weeklyJokers: widget.weeklyJokers,
+                          weeklySupervisors: widget.weeklySupervisors,
+                          onChanged: widget.onChanged,
+                        );
+                        _refresh();
+                      },
+                      icon: const Icon(Icons.edit_rounded, size: 18),
+                      label: const Text('تعديل بياناته'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => _recordDialog(e),
+                      icon: const Icon(Icons.event_busy_rounded, size: 18),
+                      label: const Text('تسجيل حالة / تكليف'),
+                    ),
+                  ]),
+                ],
+              ),
+            ),
+          ),
+
+          // ---------- الإجازات ----------
+          _head('الإجازات والسجلات'),
+          _balanceCard(e),
+          if (upcoming.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 12, 4, 8),
+              child: Row(children: [
+                Icon(Icons.upcoming_rounded, color: kcAmber, size: 19),
+                const SizedBox(width: 6),
+                Text('إجازات جاية (${upcoming.length})',
+                    style: const TextStyle(
+                        fontSize: 14.5, fontWeight: FontWeight.bold)),
+              ]),
+            ),
+            for (final r in upcoming) _recordRow(e, r, upcoming: true),
+          ],
+          const SizedBox(height: 8),
+          if (pastRecs.isEmpty && upcoming.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              child: Text('مفيش إجازات مسجلة',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: kcT54)),
+            )
+          else
+            ..._groupedRecords(e, pastRecs),
+
+          // ---------- كارت الجوكر ----------
+          if (jokerCard != null) ...[
+            _head('كارت الجوكر ووحداته'),
+            _jokerCardSection(e, jokerCard),
+          ],
+
+          // ---------- التحركات ----------
+          if (isJokerRole(e.role) ||
+              isRotation ||
+              e.role == 'مشرف' ||
+              moves.isNotEmpty) ...[
+            _head('تحركاته'),
+            if (upMoves.isNotEmpty) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+                child: Text('تحركات جاية (${upMoves.length})',
+                    style: const TextStyle(
+                        fontSize: 14.5, fontWeight: FontWeight.bold)),
+              ),
+              for (final m in upMoves) _moveRow(m),
+              const SizedBox(height: 6),
+            ],
+            if (pastMoves.isEmpty && upMoves.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                child: Text('مفيش تحركات مسجلة',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: kcT54)),
+              )
+            else ...[
+              for (final m in (_allMoves ? pastMoves : pastMoves.take(30)))
+                _moveRow(m),
+              if (pastMoves.length > 30)
+                TextButton(
+                  onPressed: () => setState(() => _allMoves = !_allMoves),
+                  child: Text(_allMoves
+                      ? 'اعرض أقل'
+                      : 'اعرض كل التحركات (${pastMoves.length})'),
+                ),
+            ],
+          ],
+
+          // ---------- مكانه الأسبوع ده والجاي ----------
+          _head('مكانه الأسبوع ده والجاي'),
+          _weekSection(e, getNearestSaturday(_today), 'الأسبوع ده'),
+          _weekSection(
+              e, addDays(getNearestSaturday(_today), 7), 'الأسبوع الجاي'),
+
+          // ---------- القواعد ----------
+          _head('القواعد المرتبط بيها (${myRules.length})',
+              trailing: TextButton.icon(
+                onPressed: () => _addToRule(e),
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: const Text('ضيفه لقاعدة'),
+              )),
+          if (myRules.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              child: Text('مش مرتبط بأي قاعدة',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: kcT54)),
+            )
+          else
+            for (final ref in myRules) _ruleRow(e, ref),
+
+          // ---------- مسح ----------
+          const SizedBox(height: 26),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(foregroundColor: kcRed),
+            onPressed: () async {
+              final deleted = await confirmDeleteEmployeeDialog(
+                context,
+                e: e,
+                employees: widget.employees,
+                records: widget.records,
+                onChanged: widget.onChanged,
+              );
+              if (deleted && mounted) Navigator.pop(context);
+            },
+            icon: const Icon(Icons.delete_outline_rounded),
+            label: const Text('مسح الموظف من التيم'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _balanceCard(Employee e) {
+    final ua = usedLeaveInYear(e, widget.records, 'اعتيادي', _year);
+    final uc = usedLeaveInYear(e, widget.records, 'عارضة', _year);
+    final ba = annualBalanceFor(e, _year);
+    final bc = casualBalanceFor(e, _year);
+    int count(String t) => widget.records.where((r) {
+          if (r.employeeId != e.id || r.type != t) return false;
+          final d = DateTime.tryParse(r.date);
+          return d != null && d.year == _year;
+        }).length;
+    final manA = manualLeaveInYear(e.id, 'اعتيادي', _year);
+    final manC = manualLeaveInYear(e.id, 'عارضة', _year);
+    Widget bal(String label, int used, int total) {
+      final left = total - used;
+      return Expanded(
+        child: Column(
+          children: [
+            Text(label, style: TextStyle(fontSize: 12.5, color: kcT60)),
+            Text('$left',
+                style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                    color: left <= 0 ? kcRed : kcPri)),
+            Text('فاضل من $total (استخدم $used)',
+                style: TextStyle(fontSize: 12.5, color: kcT60)),
+          ],
+        ),
+      );
+    }
+
+    return Card(
+      color: kcSurf,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                IconButton(
+                  tooltip: 'السنة اللي قبلها',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.chevron_right_rounded),
+                  onPressed: () => setState(() => _year--),
+                ),
+                Expanded(
+                  child: Text('رصيد $_year',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                          fontSize: 15, fontWeight: FontWeight.bold)),
+                ),
+                IconButton(
+                  tooltip: 'السنة اللي بعدها',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.chevron_left_rounded),
+                  onPressed: () => setState(() => _year++),
+                ),
+              ],
+            ),
+            Row(children: [bal('اعتيادي', ua, ba), bal('عارضة', uc, bc)]),
+            const SizedBox(height: 8),
+            Text(
+              'مرضي ${count('مرضي')} • غياب ${count('غياب')} • '
+              'تأخير ${count('تأخير')} • جزاء إداري ${count('جزاء إداري')}'
+              '${manA + manC > 0 ? '\nمنهم إجازات يدوية من تقفيل الشهر: اعتيادي $manA • عارضة $manC' : ''}',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12.5, color: kcT60, height: 1.5),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _groupedRecords(Employee e, List<DailyRecord> recs) {
+    // تجميع بالشهر، الأحدث الأول؛ أول ٣ شهور وبعدين «عرض الكل»
+    final groups = <String, List<DailyRecord>>{};
+    for (final r in recs) {
+      final d = DateTime.tryParse(r.date);
+      final key = d == null ? '؟' : '${d.year}-${d.month}';
+      groups.putIfAbsent(key, () => []).add(r);
+    }
+    final keys = groups.keys.toList();
+    final shown = _allLeaves ? keys : keys.take(3).toList();
+    return [
+      for (final k in shown) ...[
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 10, 4, 6),
+          child: Text(
+            k == '؟'
+                ? 'تاريخ مش معروف'
+                : '${arabicMonths[int.parse(k.split('-')[1]) - 1]} ${k.split('-')[0]} (${groups[k]!.length})',
+            style: TextStyle(
+                fontSize: 13.5, fontWeight: FontWeight.bold, color: kcPri),
+          ),
+        ),
+        for (final r in groups[k]!) _recordRow(e, r),
+      ],
+      if (keys.length > 3)
+        TextButton(
+          onPressed: () => setState(() => _allLeaves = !_allLeaves),
+          child: Text(_allLeaves
+              ? 'اعرض أقل'
+              : 'اعرض كل الشهور (${recs.length} سجل)'),
+        ),
+    ];
+  }
+
+  Widget _moveRow(ProfileMove m) {
+    final c = m.kind == 'cover'
+        ? kcAmber
+        : m.kind == 'task'
+            ? kcOrange
+            : m.kind == 'sup'
+                ? kcInfo
+                : m.kind == 'reserve'
+                    ? kcT54
+                    : kcOk;
+    return Card(
+      color: kcSurf,
+      margin: const EdgeInsets.only(bottom: 6),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      child: ListTile(
+        dense: true,
+        leading: Icon(
+          m.kind == 'cover'
+              ? Icons.swap_horiz_rounded
+              : m.kind == 'task'
+                  ? Icons.assignment_rounded
+                  : m.kind == 'sup'
+                      ? Icons.route_rounded
+                      : Icons.place_rounded,
+          color: c,
+          size: 20,
+        ),
+        title: Text(m.text,
+            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold)),
+        subtitle: Text(
+          '${weekdayName(m.date)} ${formatArabicDate(m.date)}'
+          '${m.upcoming ? ' — ${profileDaysLeftLabel(daysBetween(_today, m.date))}' : ''}',
+          style: TextStyle(fontSize: 12.5, color: kcT60),
+        ),
+      ),
+    );
+  }
+
+  Widget _jokerCardSection(Employee e, CustomRule card) {
+    final mains = [
+      for (var i = 0; i < card.units.length; i++)
+        card.dayOf(i) == 0
+            ? card.units[i]
+            : '${card.units[i]} (${arabicWeekdays[card.dayOf(i) - 1]})'
+    ];
+    Future<void> save() async {
+      card.normalizeCard();
+      await widget.onChanged();
+      _refresh();
+    }
+
+    return Card(
+      color: kcSurf,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'وحداته الأساسية: ${mains.isEmpty ? '—' : mains.join('، ')}'
+              '${card.units.length == 1 && card.unit.trim().isNotEmpty ? '\nوإذا صار فيها أساسيان: ${card.unit}' : ''}',
+              style: const TextStyle(fontSize: 13.5, height: 1.5),
+            ),
+            const SizedBox(height: 10),
+            Text('وحدات الاحتياطي (بالترتيب):',
+                style: TextStyle(fontSize: 13, color: kcT70)),
+            if (card.backups.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Text('مفيش وحدات احتياطي',
+                    style: TextStyle(fontSize: 12.5, color: kcT54)),
+              ),
+            for (var i = 0; i < card.backups.length; i++)
+              Container(
+                margin: const EdgeInsets.only(top: 6),
+                padding: const EdgeInsetsDirectional.fromSTEB(10, 6, 2, 6),
+                decoration: BoxDecoration(
+                  color: kcBg,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  children: [
+                    Text('${i + 1}.',
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold, color: kcT54)),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(card.backups[i],
+                              style: const TextStyle(
+                                  fontSize: 13.5, fontWeight: FontWeight.bold)),
+                          Text('يروحها: ${kWhenLabels[card.whenOf(i)]}',
+                              style:
+                                  TextStyle(fontSize: 12.5, color: kcT60)),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.arrow_upward_rounded, size: 18),
+                      onPressed: i == 0
+                          ? null
+                          : () async {
+                              void swap(List<dynamic> l) {
+                                if (i >= l.length) return;
+                                final x = l.removeAt(i);
+                                l.insert(i - 1, x);
+                              }
+
+                              swap(card.backups);
+                              swap(card.backupWhen);
+                              swap(card.backupRank);
+                              await save();
+                            },
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      icon:
+                          const Icon(Icons.arrow_downward_rounded, size: 18),
+                      onPressed: i == card.backups.length - 1
+                          ? null
+                          : () async {
+                              void swap(List<dynamic> l) {
+                                if (i + 1 >= l.length) return;
+                                final x = l.removeAt(i + 1);
+                                l.insert(i, x);
+                              }
+
+                              swap(card.backups);
+                              swap(card.backupWhen);
+                              swap(card.backupRank);
+                              await save();
+                            },
+                    ),
+                    IconButton(
+                      tooltip: 'شيلها من الاحتياطي',
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(Icons.close_rounded, size: 18, color: kcRed),
+                      onPressed: () async {
+                        card.backups.removeAt(i);
+                        if (i < card.backupWhen.length) {
+                          card.backupWhen.removeAt(i);
+                        }
+                        if (i < card.backupRank.length) {
+                          card.backupRank.removeAt(i);
+                        }
+                        await save();
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              value: card.anyFallback,
+              title: const Text('لو غاب ومفيش احتياطي فاضي: أي جوكر فاضي ياخد مكانه',
+                  style: TextStyle(fontSize: 13)),
+              onChanged: (v) async {
+                card.anyFallback = v;
+                await save();
+              },
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              value: card.coverMains,
+              title: const Text('لو وحدة من وحداته ناقصها حد يروحها تغطية الأول',
+                  style: TextStyle(fontSize: 13)),
+              onChanged: (v) async {
+                card.coverMains = v;
+                await save();
+              },
+            ),
+            OutlinedButton.icon(
+              onPressed: () async {
+                await widget.onOpenRules(kTypeJoker, 'jc|${card.id}');
+                _refresh();
+              },
+              icon: const Icon(Icons.rule_rounded, size: 18),
+              label: const Text('عدّل الكارت كله من القواعد'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _weekSection(Employee e, DateTime sat, String title) {
+    final rows = <Widget>[];
+    for (var d = 0; d < 6; d++) {
+      final date = addDays(sat, d);
+      final iso = formatDateIso(date);
+      final rec = widget.records
+          .where((r) => r.employeeId == e.id && r.date == iso)
+          .toList();
+      String label;
+      Color c;
+      VoidCallback? onTap;
+      if (rec.isNotEmpty && isLeaveType(rec.first.type)) {
+        label = rec.first.type;
+        c = _typeColor(rec.first.type);
+        onTap = () => _recordDialog(e, editing: rec.first);
+      } else if (rec.isNotEmpty && rec.first.type == 'تكليف') {
+        label = 'تكليف: ${rec.first.unit}';
+        c = kcOrange;
+        onTap = () => _recordDialog(e, editing: rec.first);
+      } else if (e.role == 'مشرف') {
+        final wk = formatDateIso(sat);
+        final list = widget.weeklySupervisors[wk];
+        final unit = (list != null && list.length == 6) ? list[d].unit : '';
+        label = unit.isEmpty ? '—' : unit;
+        c = kcInfo;
+        onTap = () async {
+          await showSupervisorDayDialog(
+            context,
+            date: date,
+            currentUnit: unit,
+            onSave: (u) async {
+              final cur = widget.weeklySupervisors[wk];
+              final updated = (cur != null && cur.length == 6)
+                  ? List<SupervisorMove>.from(cur)
+                  : List.generate(
+                      6,
+                      (i) => SupervisorMove(
+                            date: formatDateIso(addDays(sat, i)),
+                            supervisorName: widget.supervisorName,
+                            unit: '',
+                            gov: teamGov(widget.employees),
+                          ));
+              updated[d] = SupervisorMove(
+                date: iso,
+                supervisorName: widget.supervisorName,
+                unit: u,
+                gov: teamGov(widget.employees),
+              );
+              await widget.onUpdateSupervisors(wk, updated);
+            },
+          );
+          _refresh();
+        };
+      } else if (widget.jokerNames.any((n) => sameShort(n, e.name))) {
+        final jm = jokerSheetDayMapFor(
+          date: date,
+          employees: widget.employees,
+          records: widget.records,
+          jokerNames: widget.jokerNames,
+          weeklyJokers: widget.weeklyJokers,
+          rotationSwapped: widget.rotationSwapped,
+        );
+        var val = '';
+        var key = shortName(e.name);
+        for (final entry in jm.entries) {
+          if (sameShort(entry.key, e.name)) {
+            val = entry.value;
+            key = entry.key;
+            break;
+          }
+        }
+        label = val.isEmpty ? '—' : val;
+        c = val == 'إجازة'
+            ? kcRed
+            : val.contains('(تغطية)')
+                ? kcAmber
+                : kcOk;
+        onTap = () async {
+          await showJokerCellDialog(
+            context,
+            date: date,
+            jokerName: key,
+            currentVal: val,
+            onSave: (v) async {
+              final wk = formatDateIso(sat);
+              final data = widget.weeklyJokers[wk] ??
+                  {
+                    for (var i = 0; i < 6; i++)
+                      '$i': buildSmartDayJokerMap(
+                        dt: addDays(sat, i),
+                        jokerNames: widget.jokerNames,
+                        employees: widget.employees,
+                        records: widget.records,
+                        rotationSwapped: widget.rotationSwapped,
+                      )
+                  };
+              applyJokerCellValue(
+                data: data,
+                dayIndex: d,
+                jokerName: key,
+                val: v,
+                jokerNames: widget.jokerNames,
+                onNotify: widget.onNotify,
+              );
+              await widget.onUpdateJokers(wk, data);
+            },
+          );
+          _refresh();
+        };
+      } else {
+        label = e.unit.isEmpty ? '—' : e.unit;
+        c = kcPri;
+        onTap = () => _recordDialog(e, presetType: 'اعتيادي', date: date);
+      }
+      final isToday = iso == formatDateIso(_today);
+      rows.add(ListTile(
+        dense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+        title: Text(
+          '${weekdayName(date)} ${date.day}/${date.month}${isToday ? ' (النهارده)' : ''}',
+          style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: isToday ? FontWeight.bold : FontWeight.normal),
+        ),
+        trailing: _chip(label, c),
+        onTap: onTap,
+      ));
+    }
+    return Card(
+      color: kcSurf,
+      margin: const EdgeInsets.only(bottom: 10),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+              child: Text(
+                  '$title (${formatArabicDate(sat)} ← ${formatArabicDate(addDays(sat, 5))})',
+                  style: const TextStyle(
+                      fontSize: 14, fontWeight: FontWeight.bold)),
+            ),
+            ...rows,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+              child: Text('اضغط على أي يوم عشان تعدّله',
+                  style: TextStyle(fontSize: 12.5, color: kcT54)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _ruleRow(Employee e, ProfileRuleRef ref) {
+    final c = ruleTargetColor(ref.group);
+    final removable = ref.custom != null &&
+        (ref.custom!.others.any((n) => sameShort(n, e.name)) ||
+            ref.custom!.members.any((n) => sameShort(n, e.name)));
+    return Card(
+      color: kcSurf,
+      margin: const EdgeInsets.only(bottom: 6),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      child: ListTile(
+        leading: _chip(ref.group, c),
+        title: Text(ref.title,
+            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold)),
+        subtitle: Text(
+          '${ref.summary}${ref.enabled ? '' : '\n(القاعدة مقفولة دلوقتي)'}',
+          style: TextStyle(fontSize: 12.5, color: kcT60, height: 1.4),
+        ),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (removable)
+              IconButton(
+                tooltip: 'شيله من القاعدة دي',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(Icons.person_remove_rounded, size: 19, color: kcRed),
+                onPressed: () async {
+                  final ok = await showDialog<bool>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      backgroundColor: kcSurf,
+                      title: const Text('شيله من القاعدة؟'),
+                      content: Text(
+                          '${appName(e.name)} هيتشال من «${ref.title}» وباقي القاعدة زي ما هي.'),
+                      actions: [
+                        TextButton(
+                            onPressed: () => Navigator.pop(ctx, false),
+                            child: const Text('إلغاء')),
+                        FilledButton(
+                            onPressed: () => Navigator.pop(ctx, true),
+                            child: const Text('شيله')),
+                      ],
+                    ),
+                  );
+                  if (ok != true) return;
+                  ref.custom!.others
+                      .removeWhere((n) => sameShort(n, e.name));
+                  ref.custom!.members
+                      .removeWhere((n) => sameShort(n, e.name));
+                  await widget.onChanged();
+                  _refresh();
+                },
+              ),
+            Icon(Icons.chevron_left_rounded, color: kcT38),
+          ],
+        ),
+        onTap: () async {
+          await widget.onOpenRules(ref.group, ref.cardKey);
+          _refresh();
+        },
+      ),
+    );
+  }
+
+  /// إضافة الموظف لقاعدة موجودة تقبل أكتر من شخص (مجموعة/بين أشخاص/أشخاص إضافيين).
+  Future<void> _addToRule(Employee e) async {
+    const addable = {
+      kRuleGroup,
+      kRuleNotTogether,
+      kRuleApart,
+      kRuleCover,
+      kRuleForbid,
+      kRuleFixedDay,
+      kRuleDayOff,
+      kRulePinUnit,
+      kRuleMaxCover,
+    };
+    final options = currentRules.custom
+        .where((c) =>
+            addable.contains(c.type) &&
+            !c.allNames.any((n) => sameShort(n, e.name)))
+        .toList();
+    final pick = await showModalBottomSheet<CustomRule>(
+      context: context,
+      backgroundColor: kcSurf,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
+              child: Text('ضيف ${appName(e.name)} لقاعدة',
+                  style: const TextStyle(
+                      fontSize: 17, fontWeight: FontWeight.bold)),
+            ),
+            if (options.isEmpty)
+              Padding(
+                padding: const EdgeInsets.all(20),
+                child: Text(
+                    'مفيش قاعدة موجودة ينفع يتضاف ليها. اعمل قاعدة جديدة من «قواعد التوزيع» ← «إنشاء جديد».',
+                    style: TextStyle(color: kcT60)),
+              )
+            else
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final c in options)
+                      ListTile(
+                        leading: _chip(customRuleTarget(c.type),
+                            ruleTargetColor(customRuleTarget(c.type))),
+                        title: Text(
+                            (kCustomRuleTypeLabels[c.type] ?? c.type)
+                                .split(':')
+                                .first,
+                            style: const TextStyle(fontSize: 13.5)),
+                        subtitle: Text(c.describe,
+                            style: TextStyle(fontSize: 12.5, color: kcT60)),
+                        onTap: () => Navigator.pop(ctx, c),
+                      ),
+                  ],
+                ),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (pick == null) return;
+    if (pick.type == kRuleGroup) {
+      pick.members.add(shortName(e.name));
+    } else {
+      pick.others.add(shortName(e.name));
+    }
+    await widget.onChanged();
+    widget.onNotify('اتضاف ${appName(e.name)} للقاعدة');
+    _refresh();
+  }
+}
+
 
 // ==================== كشف الموظف (السنة كلها) ====================
 
@@ -13475,6 +15020,8 @@ class _YearBalancesScreenState extends State<YearBalancesScreen> {
 // ==================== 5. RULES SCREEN (قواعد التوزيع) ====================
 
 class RulesScreen extends StatefulWidget {
+  final String? focusGroup; // v21: افتح على مجموعة معينة (من الملف الشخصي)
+  final String? focusCardKey; // v21: وروح للكارت ده وعلّم عليه
   final TeamRules rules;
   final List<String> peopleNames;
   final List<String> jokerNames;
@@ -13483,6 +15030,8 @@ class RulesScreen extends StatefulWidget {
 
   const RulesScreen({
     super.key,
+    this.focusGroup,
+    this.focusCardKey,
     required this.rules,
     required this.peopleNames,
     required this.jokerNames,
@@ -13661,10 +15210,37 @@ class _RulesScreenState extends State<RulesScreen> {
   // v20: تابات جوكر / مشرف / عام
   String _groupTab = kTypeJoker;
 
+  final GlobalKey _focusKey = GlobalKey();
+
   @override
   void initState() {
     super.initState();
     r = widget.rules.copy();
+    if (widget.focusGroup != null) _groupTab = widget.focusGroup!;
+    if (widget.focusCardKey != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final ctx = _focusKey.currentContext;
+        if (ctx != null) {
+          Scrollable.ensureVisible(ctx,
+              duration: const Duration(milliseconds: 350), alignment: 0.1);
+        }
+      });
+    }
+  }
+
+  /// v21: الكارت المطلوب من الملف الشخصي بياخد مفتاح للوصول ليه + إطار مميز.
+  Widget _keyed(String key, Widget child) {
+    if (key != widget.focusCardKey) return KeyedSubtree(key: ValueKey(key), child: child);
+    return KeyedSubtree(
+      key: _focusKey,
+      child: Container(
+        decoration: BoxDecoration(
+          border: Border.all(color: kcAmber, width: 2),
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: child,
+      ),
+    );
   }
 
   void _set(VoidCallback f) => setState(() {
@@ -15453,9 +17029,9 @@ class _RulesScreenState extends State<RulesScreen> {
                 final lst = r.extraInstances[k] ?? const <Map<String, dynamic>>[];
                 for (var i = 0; i < lst.length; i++) {
                   final inst = lst[i];
-                  extraCards.add(KeyedSubtree(
-                      key: ValueKey('x|$k|${identityHashCode(inst)}'),
-                      child: _card(
+                  extraCards.add(_keyed(
+                      'x|$k|$i',
+                      _card(
                         title: '${kBuiltinLabels[k] ?? k} (${i + 2})',
                         target: g,
                         hint: _hintFor(k),
@@ -15478,10 +17054,8 @@ class _RulesScreenState extends State<RulesScreen> {
                       : g == kTypeSup
                           ? 'شيت المشرف'
                           : 'العدد والتنبيهات للتيم كله'));
-              out.addAll(cards.map((c) => KeyedSubtree(
-                  key: ValueKey('jc|${c.id}'), child: _jokerCard(c))));
-              out.addAll(mainB.map((b) => KeyedSubtree(
-                  key: ValueKey('b|$b'), child: builtinCard(b))));
+              out.addAll(cards.map((c) => _keyed('jc|${c.id}', _jokerCard(c))));
+              out.addAll(mainB.map((b) => _keyed('b|$b', builtinCard(b))));
               out.addAll(extraCards);
               if (otherB.isNotEmpty || others.isNotEmpty) {
                 if (g == kTypeJoker) {
@@ -15491,10 +17065,8 @@ class _RulesScreenState extends State<RulesScreen> {
                         style: TextStyle(fontSize: 12.5, color: kcT54)),
                   ));
                 }
-                out.addAll(otherB.map((b) => KeyedSubtree(
-                    key: ValueKey('b|$b'), child: builtinCard(b))));
-                out.addAll(others.map((c) => KeyedSubtree(
-                    key: ValueKey('cr|${c.id}'), child: _customCard(c))));
+                out.addAll(otherB.map((b) => _keyed('b|$b', builtinCard(b))));
+                out.addAll(others.map((c) => _keyed('cr|${c.id}', _customCard(c))));
               }
               return out;
   }
