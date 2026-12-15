@@ -137,6 +137,45 @@ jobs:
                                   result.success(false)
                               }
                           }
+                          "updVerifyApk" -> {
+                              // زي verifyApk في A2R Contacts: نفس التطبيق + أحدث + نفس التوقيع
+                              val path = call.argument<String>("path") ?: ""
+                              Thread {
+                                  var ok = false; var msg = "الملف مش APK سليم"
+                                  try {
+                                      val f = File(path)
+                                      if (!f.exists() || f.length() <= 0) { msg = "الملف مش موجود" }
+                                      else {
+                                          val flags = if (Build.VERSION.SDK_INT >= 28) android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES else android.content.pm.PackageManager.GET_SIGNATURES
+                                          val arch = packageManager.getPackageArchiveInfo(path, flags)
+                                          if (arch == null) { msg = "الملف مش APK سليم" }
+                                          else if (arch.packageName != packageName) { msg = "الملف لتطبيق تاني" }
+                                          else {
+                                              val inst = packageManager.getPackageInfo(packageName, flags)
+                                              val newCode = if (Build.VERSION.SDK_INT >= 28) arch.longVersionCode else arch.versionCode.toLong()
+                                              val oldCode = if (Build.VERSION.SDK_INT >= 28) inst.longVersionCode else inst.versionCode.toLong()
+                                              if (newCode <= oldCode) { msg = "النسخة دي مش أحدث من اللي عندك" }
+                                              else {
+                                                  fun certs(pi: android.content.pm.PackageInfo): Set<String> {
+                                                      val md = java.security.MessageDigest.getInstance("SHA-256")
+                                                      var arr: Array<android.content.pm.Signature>? = null
+                                                      if (Build.VERSION.SDK_INT >= 28) { val si = pi.signingInfo; if (si != null) arr = if (si.hasMultipleSigners()) si.apkContentsSigners else si.signingCertificateHistory }
+                                                      if (arr == null || arr.isEmpty()) { @Suppress("DEPRECATION") arr = pi.signatures }
+                                                      val out = HashSet<String>()
+                                                      if (arr != null) for (sg in arr) out.add(md.digest(sg.toByteArray()).joinToString("") { "%02x".format(it) })
+                                                      return out
+                                                  }
+                                                  val a = certs(arch); val b = certs(inst)
+                                                  if (a.isEmpty() || b.isEmpty() || a.any { b.contains(it) }) { ok = true; msg = "" }
+                                                  else { msg = "توقيع الملف مختلف عن التطبيق المتسطب" }
+                                              }
+                                          }
+                                      }
+                                  } catch (e: Exception) { msg = e.message ?: "الملف مش APK سليم" }
+                                  val res = mapOf("ok" to ok, "message" to msg)
+                                  android.os.Handler(android.os.Looper.getMainLooper()).post { result.success(res) }
+                              }.start()
+                          }
                           else -> result.notImplemented()
                       }
                   }
