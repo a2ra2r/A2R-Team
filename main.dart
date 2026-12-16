@@ -426,6 +426,19 @@ int daysBetween(DateTime from, DateTime to) =>
         .difference(DateTime.utc(from.year, from.month, from.day))
         .inDays;
 
+/// أسبوع مرجع التناوب: السبت بتاع الأسبوع اللي أحمد ظبط فيه زر التناوب بإيده.
+/// قيمة الزر المحفوظة هي وضع الأسبوع ده، وكل أسبوع بعده يقلب أوتوماتيك
+/// (اللي بعده عكسه، واللي بعده يرجع) من غير ما يضغط الزر كل مرة.
+String rotationAnchorWeek = '';
+
+/// وضع التناوب الفعلي في أسبوع [dt] انطلاقًا من وضع أسبوع المرجع.
+bool rotationSwappedFor(DateTime dt, bool anchorSwapped) {
+  final a = DateTime.tryParse(rotationAnchorWeek);
+  if (a == null) return anchorSwapped;
+  final weeks = daysBetween(getNearestSaturday(a), getNearestSaturday(dt)) ~/ 7;
+  return weeks.isOdd ? !anchorSwapped : anchorSwapped;
+}
+
 /// {"2027": {"annual": 21, "casual": 7}} — بيقبل أي شكل قديم/ناقص من غير ما يقع.
 Map<String, Map<String, int>> parseYearBalances(dynamic raw) {
   final out = <String, Map<String, int>>{};
@@ -4391,6 +4404,8 @@ Map<String, String> buildSmartDayJokerMap({
   TeamRules? rules,
   Map<String, int>? coverUsed,
 }) {
+  // التناوب بيقلب أوتوماتيك كل أسبوع عن أسبوع المرجع اللي اتظبط فيه الزر
+  rotationSwapped = rotationSwappedFor(dt, rotationSwapped);
   final R = (rules ?? currentRules)
       .effective()
       .resolvedFor([...jokerNames, ...employees.map((e) => e.name)]);
@@ -5169,6 +5184,7 @@ SupervisorPlan buildSmartSupervisorWeek({
   required String supervisorName,
   TeamRules? rules,
 }) {
+  rotationSwapped = rotationSwappedFor(weekStart, rotationSwapped);
   final R = (rules ?? currentRules)
       .effective()
       .resolvedFor([...jokerNames, ...employees.map((e) => e.name)]);
@@ -5587,6 +5603,7 @@ String currentInstallId = '';
 /// + savedAt و rules (النسخة القديمة من التطبيق بتتجاهلهم عادي).
 Map<String, dynamic> buildBackupPayload({
   required bool rotationSwapped,
+  String rotationAnchor = '',
   required int supSeed,
   required List<Employee> employees,
   required List<DailyRecord> records,
@@ -5596,6 +5613,7 @@ Map<String, dynamic> buildBackupPayload({
 }) =>
     {
       'rotationSwapped': rotationSwapped,
+      'rotationAnchorWeek': rotationAnchor,
       'supSeed': supSeed,
       'employees': employees.map((e) => e.toJson()).toList(),
       'records': records.map((e) => e.toJson()).toList(),
@@ -5970,6 +5988,7 @@ String backupHealthLabel(BackupHealth h, DateTime now) {
 /// بنرمي استثناء ومفيش أي حاجة في التطبيق بتتغير.
 class ParsedBackup {
   final bool? rotationSwapped;
+  final String? rotationAnchorWeek;
   final int? supSeed;
   final List<Employee>? employees;
   final List<DailyRecord>? records;
@@ -5977,7 +5996,8 @@ class ParsedBackup {
   final Map<String, List<SupervisorMove>>? weeklySupervisors;
   final TeamRules? rules;
   ParsedBackup(this.rotationSwapped, this.supSeed, this.employees, this.records,
-      this.weeklyJokers, this.weeklySupervisors, this.rules);
+      this.weeklyJokers, this.weeklySupervisors, this.rules,
+      [this.rotationAnchorWeek]);
 }
 
 ParsedBackup parseBackupPayload(Map<String, dynamic> raw) {
@@ -5997,6 +6017,7 @@ ParsedBackup parseBackupPayload(Map<String, dynamic> raw) {
     raw['rules'] is Map<String, dynamic>
         ? TeamRules.fromJson(raw['rules'] as Map<String, dynamic>)
         : null,
+    raw['rotationAnchorWeek']?.toString(),
   );
 }
 
@@ -6116,6 +6137,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
 
   Map<String, dynamic> _payload() => buildBackupPayload(
         rotationSwapped: rotationSwapped,
+        rotationAnchor: rotationAnchorWeek,
         supSeed: supSmartSeed,
         employees: employees,
         records: records,
@@ -6251,6 +6273,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     final jkrStr = prefs.getString('a2r_weekly_jokers');
     final supStr = prefs.getString('a2r_weekly_supervisors');
     rotationSwapped = prefs.getBool('a2r_rotation') ?? false;
+    rotationAnchorWeek = prefs.getString('a2r_rotation_anchor') ?? '';
     supSmartSeed = prefs.getInt('a2r_sup_seed') ?? 0;
     _freshInstall = empStr == null && recStr == null;
     currentInstallId = prefs.getString('a2r_install_id') ?? '';
@@ -6270,6 +6293,15 @@ class _MainHomeScreenState extends State<MainHomeScreen>
       }
     } else {
       currentRules = TeamRules();
+    }
+    if (rotationAnchorWeek.isEmpty) {
+      // أول مرة بعد التحديث: الوضع الحالي هو وضع الأسبوع اللي التبويب بيفتح
+      // عليه (اللي أحمد ظبطه)، ومن الأسبوع اللي بعده يقلب أوتوماتيك.
+      final base = appSettings.weekOpens == 'current'
+          ? getNearestSaturday(DateTime.now())
+          : upcomingWeekStart(DateTime.now());
+      rotationAnchorWeek = formatDateIso(base);
+      await prefs.setString('a2r_rotation_anchor', rotationAnchorWeek);
     }
 
     if (empStr != null) {
@@ -6695,6 +6727,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
           .map((k, v) => MapEntry(k, v.map((e) => e.toJson()).toList()))),
     );
     await prefs.setBool('a2r_rotation', rotationSwapped);
+    await prefs.setString('a2r_rotation_anchor', rotationAnchorWeek);
     await prefs.setInt('a2r_sup_seed', supSmartSeed);
     await prefs.setString('a2r_rules', jsonEncode(currentRules.toJson()));
     _scheduleAutoBackup();
@@ -6731,6 +6764,15 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     // v20: نقرا كل حاجة الأول — لو أي جزء بايظ بيرمي هنا ومفيش حاجة اتغيرت
     final p = parseBackupPayload(raw);
     if (p.rotationSwapped != null) rotationSwapped = p.rotationSwapped!;
+    if (p.rotationAnchorWeek != null && p.rotationAnchorWeek!.isNotEmpty) {
+      rotationAnchorWeek = p.rotationAnchorWeek!;
+    } else if (p.rotationSwapped != null) {
+      // نسخة قديمة من غير مرجع: الوضع المسترجع هو وضع أسبوع الفتح الحالي
+      final base = appSettings.weekOpens == 'current'
+          ? getNearestSaturday(DateTime.now())
+          : upcomingWeekStart(DateTime.now());
+      rotationAnchorWeek = formatDateIso(base);
+    }
     if (p.supSeed != null) supSmartSeed = p.supSeed!;
     if (p.employees != null) employees = p.employees!;
     if (p.records != null) records = p.records!;
@@ -7428,8 +7470,12 @@ class _MainHomeScreenState extends State<MainHomeScreen>
           await prefs.setInt('a2r_sup_seed', v);
           _scheduleAutoBackup();
         },
-        onToggleRotation: () async {
-          setState(() => rotationSwapped = !rotationSwapped);
+        onToggleRotation: (weekStart) async {
+          // الضغطة بتظبط الأسبوع المعروض بإيدك وبيبقى هو المرجع:
+          // الأسبوع اللي بعده يقلب عكسه أوتوماتيك، واللي بعده يرجع.
+          final effective = rotationSwappedFor(weekStart, rotationSwapped);
+          rotationAnchorWeek = formatDateIso(getNearestSaturday(weekStart));
+          setState(() => rotationSwapped = !effective);
           await _saveAll();
         },
         onUpdateJokers: (wk, data) async {
@@ -10920,7 +10966,7 @@ class WeeklyTab extends StatefulWidget {
   final bool rotationSwapped;
   final int supSeed;
   final Future<void> Function(int) onUpdateSeed;
-  final Future<void> Function() onToggleRotation;
+  final Future<void> Function(DateTime weekStart) onToggleRotation;
   final Future<void> Function(String, Map<String, Map<String, String>>)
       onUpdateJokers;
   final Future<void> Function(String, List<SupervisorMove>) onUpdateSupervisors;
@@ -11673,7 +11719,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
                 if (currentRules.rotationRules().isNotEmpty)
                 FilledButton.tonalIcon(
                   onPressed: () => _confirmRegenerate(() async {
-                    await widget.onToggleRotation();
+                    await widget.onToggleRotation(weekStart);
                     await widget.onUpdateJokers(weekKey, _generateSmartWeek());
                   }),
                   icon: const Icon(Icons.swap_horiz_rounded),
@@ -11685,7 +11731,7 @@ class _WeeklyTabState extends State<WeeklyTab> {
                     final p = rp.isEmpty ? 'شريكه' : shortName('${rp.first}');
                     final ua = '${rr['rotUnitA'] ?? ''}';
                     final ub = '${rr['rotUnitB'] ?? ''}';
-                    return Text(widget.rotationSwapped
+                    return Text(rotationSwappedFor(weekStart, widget.rotationSwapped)
                         ? 'التناوب: $z ($ub) / $p ($ua)'
                         : 'التناوب: $z ($ua) / $p ($ub)');
                   }),
@@ -15934,7 +15980,7 @@ class _RulesScreenState extends State<RulesScreen> {
       case kBMontaza:
         return 'ثابت في وحدته ما دام فيها موظف أساسي واحد فقط، وإذا عُيّن أساسي آخر ينتقل إلى موقعه الثاني.';
       case kBRotation:
-        return 'الأول في الوحدة الأولى وشريكه في الثانية، وزر التناوب في الأسبوع يبدّل مكانيهما. '
+        return 'الأول في الوحدة الأولى وشريكه في الثانية. ظبّط زر التناوب في أسبوع، والأسبوع اللي بعده يبدّلوا أوتوماتيك عكس اللي قبله، واللي بعده يرجعوا، من غير ما تضغط الزر كل مرة. '
             'كل واحد منهم أساسي في وحدته ومن عدد قوتها. وإذا كانت في إحدى الوحدتين إجازة ينتقل الاثنان إليها أساسيين '
             '(من عدد قوتها، وليس «تغطية»)، ولا يُؤخذ أحدهما بدل إجازة في غيرها. لا يظهر الزر إلا إذا وُجدت هذه القاعدة.';
       case kBSupRoute:
