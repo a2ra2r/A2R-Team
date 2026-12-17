@@ -5169,7 +5169,9 @@ const String kNoSupRuleMsg =
 class SupervisorPlan {
   final List<SupervisorMove> moves;
   final int nextSeed;
-  SupervisorPlan(this.moves, this.nextSeed);
+  /// تنبيهات لو التوزيع اضطر يغيّر عن القواعد (تعارض قواعد/إجازة/تكليف).
+  final List<String> warnings;
+  SupervisorPlan(this.moves, this.nextSeed, [this.warnings = const []]);
 }
 
 /// توزيع ذكي تلقائي لخط سير المشرف حسب كل القواعد (نفس الخوارزمية القديمة بالظبط).
@@ -5317,6 +5319,8 @@ SupervisorPlan buildSmartSupervisorWeek({
     u2, // الخميس
   ];
 
+  // أيام مقفولة بقاعدة صريحة (متابعة/سبت/إجازة/تكليف): الموازنة ما تلمسهاش
+  final locked = <int>{};
   for (var d = 0; d < 6; d++) {
     final dt = weekDates[d];
     // (ب) قاعدة مشرف: لو [جوكر] برة [وحدته] المشرف يروح وحدته (مش موجودة = ملغية)
@@ -5331,6 +5335,7 @@ SupervisorPlan buildSmartSupervisorWeek({
     // (ب)
     if (abisJokerOutOfAbis || abisJokerCoveringInAbis) {
       weekUnits[d] = fu;
+      locked.add(d);
       continue;
     }
     // (ج)
@@ -5340,6 +5345,7 @@ SupervisorPlan buildSmartSupervisorWeek({
       final saturdayPersonAbsent = isAbsentOn(R.saturdayAbisName, dt);
       if (!saturdayPersonAbsent) {
         weekUnits[d] = pickFlex({home, ...weekUnits}, dt, d + 2);
+        locked.add(d);
       }
     }
   }
@@ -5353,10 +5359,96 @@ SupervisorPlan buildSmartSupervisorWeek({
       final lv = own.where((r) => isLeaveType(r.type));
       if (lv.isNotEmpty) {
         weekUnits[d] = 'إجازة';
+        locked.add(d);
         continue;
       }
       final tk = own.where((r) => r.type == 'تكليف' && r.unit.trim().isNotEmpty);
-      if (tk.isNotEmpty) weekUnits[d] = matchUnitKeyGlobal(tk.first.unit) ?? tk.first.unit.trim();
+      if (tk.isNotEmpty) {
+        weekUnits[d] = matchUnitKeyGlobal(tk.first.unit) ?? tk.first.unit.trim();
+        locked.add(d);
+      }
+    }
+  }
+
+  // موازنة أخيرة: وحدة المشرف ٣ أيام بالظبط زي القاعدة. قواعد المتابعة/السبت/
+  // الإجازة/التكليف ممكن تزوّدها أو تنقّصها، فنبدّل أيام مش مقفولة بدل ما
+  // نكسر قاعدة صريحة. لو مستحيل (تعارض) نسيبها وننبّه في warnings.
+  bool isHome(String u) => normalizeAr(u) == normalizeAr(home);
+  int homeCount() => weekUnits.where(isHome).length;
+  String? flexCandidate(int d) {
+    final used = weekUnits.map(normalizeAr).toSet();
+    final pool = <String>[
+      if (!used.contains(normalizeAr(chosenExclusive))) chosenExclusive,
+      ...flexPool,
+      ...exclusiveAll,
+    ];
+    for (final cand in pool) {
+      if (cand.trim().isEmpty || isHome(cand)) continue;
+      if (used.contains(normalizeAr(cand))) continue;
+      if (normalizeAr(cand) == normalizeAr(R.supAvoidUnit) &&
+          !moharamOkOn(weekDates[d])) {
+        continue;
+      }
+      return cand;
+    }
+    return null;
+  }
+
+  while (homeCount() > 3) {
+    var moved = false;
+    for (var d = 5; d >= 0; d--) {
+      if (locked.contains(d) || !isHome(weekUnits[d])) continue;
+      final cand = flexCandidate(d);
+      if (cand == null) continue;
+      weekUnits[d] = cand;
+      moved = true;
+      break;
+    }
+    if (!moved) break;
+  }
+  while (homeCount() < 3) {
+    var moved = false;
+    // نفضّل تحويل يوم مرن، وما نضحّيش بالوحدة المتعارضة الوحيدة إلا آخر حل
+    for (final preferExclusive in [false, true]) {
+      for (var d = 5; d >= 0 && !moved; d--) {
+        if (locked.contains(d) || isHome(weekUnits[d])) continue;
+        if (weekUnits[d] == 'إجازة' || weekUnits[d].trim().isEmpty) continue;
+        final isEx = exclusiveAll
+            .any((u) => normalizeAr(u) == normalizeAr(weekUnits[d]));
+        if (isEx != preferExclusive) continue;
+        weekUnits[d] = home;
+        moved = true;
+      }
+      if (moved) break;
+    }
+    if (!moved) break;
+  }
+
+  final warnings = <String>[];
+  if (homeCount() != 3) {
+    warnings.add(
+        'قاعدة المشرف: المطلوب 3 أيام في $home (الحالي: ${homeCount()} أيام) — القواعد متعارضة الأسبوع ده');
+  }
+  final foundEx = <String>{};
+  for (final u in weekUnits) {
+    for (final ex in exclusiveAll) {
+      if (normalizeAr(u) == normalizeAr(ex)) foundEx.add(ex);
+    }
+  }
+  if (foundEx.length > 1) {
+    warnings.add('تعارض وحدات في نفس الأسبوع: (${foundEx.join(' + ')})');
+  }
+  if (R.supPortUnit.trim().isNotEmpty &&
+      weekUnits.where(isPort).length + (portVisitedThisMonth ? 1 : 0) > 1) {
+    warnings.add('تنبيه شهري: ${R.supPortUnit} أكتر من مرة هذا الشهر');
+  }
+  if (R.supAvoidJoker.trim().isNotEmpty) {
+    for (var d = 0; d < 6; d++) {
+      if (normalizeAr(weekUnits[d]) == normalizeAr(R.supAvoidUnit) &&
+          !moharamOkOn(weekDates[d])) {
+        warnings.add(
+            'المشرف في ${R.supAvoidUnit} يوم ${weekdayName(weekDates[d])} و${R.supAvoidJoker} فيها');
+      }
     }
   }
 
@@ -5369,7 +5461,7 @@ SupervisorPlan buildSmartSupervisorWeek({
       gov: supGov,
     ),
   );
-  return SupervisorPlan(generated, supSeed);
+  return SupervisorPlan(generated, supSeed, warnings);
 }
 
 // ==================== COMPANY SHEETS (القوالب) ====================
@@ -11148,7 +11240,9 @@ class _WeeklyTabState extends State<WeeklyTab> {
     _supSmartSeed = plan.nextSeed;
     await widget.onUpdateSupervisors(weekKey, plan.moves);
     await widget.onUpdateSeed(_supSmartSeed);
-    widget.onNotify('تم توزيع خط سير المشرف ذكياً حسب القواعد ✨');
+    widget.onNotify(plan.warnings.isEmpty
+        ? 'تم توزيع خط سير المشرف ذكياً حسب القواعد ✨'
+        : 'اتوزّع خط سير المشرف، بس خد بالك: ${plan.warnings.join(' • ')}');
   }
 
   List<String> _checkSupervisorRules(List<SupervisorMove> list) {
