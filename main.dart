@@ -1198,17 +1198,22 @@ Future<List<int>> renderTableImagePng({
 RegExp weeklyExportPattern(String title) => RegExp('^${RegExp.escape(title)}'
     r' من \d{1,2}-\d{1,2} الي \d{1,2}-\d{1,2}( \(\d{2}-\d{2}-\d{2}\))?\.(xlsx|png)$');
 
-/// اسم ملف ManPower من قالب الاسم في الإعدادات ({y} و {m}) — أي شهر.
+/// اسم ملف ManPower من قالب الاسم في الإعدادات ({month} اسم الشهر بالإنجليزي،
+/// و{y} و{m}) — أي شهر.
 RegExp manPowerExportPattern(String fileTemplate) {
   var n = fileTemplate.trim().isEmpty ? kDefaultMpFile : fileTemplate.trim();
   n = n.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
   if (n.toLowerCase().endsWith('.xlsx')) n = n.substring(0, n.length - 5);
   final sb = StringBuffer('^');
-  final re = RegExp(r'\{y\}|\{m\}');
+  final re = RegExp(r'\{month\}|\{y\}|\{m\}');
   var last = 0;
   for (final m in re.allMatches(n)) {
     sb.write(RegExp.escape(n.substring(last, m.start)));
-    sb.write(m.group(0) == '{y}' ? r'\d{4}' : r'\d{1,2}');
+    sb.write(m.group(0) == '{month}'
+        ? '(?:${kEnglishMonths.join('|')})'
+        : m.group(0) == '{y}'
+            ? r'\d{4}'
+            : r'\d{1,2}');
     last = m.end;
   }
   sb.write(RegExp.escape(n.substring(last)));
@@ -1382,6 +1387,8 @@ bool isLeaveType(String t) =>
 /// v19: عمود الوحدة في ManPower — المشرف «مشرف» والجوكر «جوكر» (من غير «وحدة مرور»)،
 /// والباقي اسم الوحدة زي ما هو. الجوكر المؤقت أساسي في وحدته ← اسم وحدته.
 String manPowerUnitCell(ManPowerRow row) {
+  // اللي من برّه التيم: الوحدة زي ما أحمد كاتبها بالظبط، من غير «وحدة مرور».
+  if (row.kind == 'outside') return row.unit.trim();
   final role = row.role.trim();
   if (role == 'مشرف') return 'مشرف';
   if (role == 'جوكر') return 'جوكر';
@@ -3558,7 +3565,17 @@ String sheetCellText(String v, [AppSettings? st]) {
   }
   return v;
 }
-const String kDefaultMpFile = 'ManPower_{y}_{m}';
+/// اسم ملف ManPower الافتراضي: اسم شهر التقفيل بالإنجليزي وبعده ManPower
+/// (زي «December ManPower») وبيتغير كل شهر.
+const String kDefaultMpFile = '{month} ManPower';
+
+/// الافتراضي القديم — لو محفوظ عند أحمد بيترحّل للجديد، وأي نمط مخصص بيفضل زي ما هو.
+const String kOldDefaultMpFile = 'ManPower_{y}_{m}';
+
+const List<String> kEnglishMonths = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
 
 class AppSettings {
   // عام
@@ -3715,6 +3732,7 @@ class AppSettings {
     List<String> l(String k) => raw[k] is List
         ? (raw[k] as List).map((e) => '$e'.trim()).where((e) => e.isNotEmpty).toList()
         : <String>[];
+    final mpFileRaw = s('mpFile', kDefaultMpFile).trim();
     final tc = raw['mpTypeCols'];
     Map<String, int>? cols;
     if (tc is Map) {
@@ -3744,7 +3762,10 @@ class AppSettings {
       remTo: n('remTo', 25, 1, 31),
       nameMp: s('nameMp', 'full', kNameModes.keys),
       mpGovMode: s('mpGovMode', 'each', ['each', 'one']),
-      mpFile: s('mpFile', kDefaultMpFile).trim().isEmpty ? kDefaultMpFile : s('mpFile', kDefaultMpFile).trim(),
+      // ترحيل الافتراضي القديم بس؛ النمط المخصص اللي أحمد كاتبه بيفضل زي ما هو.
+      mpFile: (mpFileRaw.isEmpty || mpFileRaw == kOldDefaultMpFile)
+          ? kDefaultMpFile
+          : mpFileRaw,
       mpTypeCols: cols,
       mpExcludeRoles: l('mpExcludeRoles'),
       mpExcludeIds: l('mpExcludeIds'),
@@ -12412,8 +12433,10 @@ class _MonthlyTabState extends State<MonthlyTab> {
     );
 
     final dir = await getA2RDirectory();
-    final fileName = manPowerFileName(fromDate);
+    final fileName = manPowerFileName(toDate);
     await deleteOldExports(dir, manPowerExportPattern(appSettings.mpFile)); // v15
+    // نسخ الاسم الافتراضي القديم (ManPower_2026_11) تتمسح برضو — نسخة واحدة بس.
+    await deleteOldExports(dir, manPowerExportPattern(kOldDefaultMpFile));
     final file = File('${dir.path}/$fileName');
     await file.writeAsBytes(outBytes);
     final prefs = await SharedPreferences.getInstance();
@@ -12487,7 +12510,7 @@ class _MonthlyTabState extends State<MonthlyTab> {
               child: FilledButton.icon(
                 onPressed: _exportManPower,
                 icon: const Icon(Icons.download_rounded),
-                label: const Text('تصدير شيت تقفيل الشهر (ManPower.xlsx)'),
+                label: Text('تصدير شيت تقفيل الشهر (${manPowerFileName(toDate)})'),
               ),
             ),
           ),
@@ -18216,7 +18239,8 @@ class _ManPowerSettingsScreenState extends State<ManPowerSettingsScreen> {
           ListTile(
             dense: true,
             title: const Text('اسم الملف', style: TextStyle(fontSize: 13)),
-            subtitle: Text('${manPowerFileName(pf)}  ({y} = السنة، {m} = الشهر)',
+            subtitle: Text(
+                '${manPowerFileName(pt)}  ({month} = اسم الشهر بالإنجليزي، {y} = السنة، {m} = رقم الشهر)',
                 style: TextStyle(fontSize: 12.5, color: kcT54)),
             trailing: const Icon(Icons.edit_rounded, size: 18),
             onTap: () async {
@@ -18354,10 +18378,14 @@ class _ManPowerSettingsScreenState extends State<ManPowerSettingsScreen> {
   }
 }
 
-/// اسم ملف ManPower من الإعداد ({y} و{m}).
-String manPowerFileName(DateTime from) {
+/// اسم ملف ManPower من الإعداد. الشهر والسنة من آخر يوم في الفترة
+/// (شهر التقفيل نفسه: فترة ٢١ نوفمبر ← ٢٠ ديسمبر اسمها December).
+String manPowerFileName(DateTime periodEnd) {
   var n = appSettings.mpFile.trim().isEmpty ? kDefaultMpFile : appSettings.mpFile.trim();
-  n = n.replaceAll('{y}', '${from.year}').replaceAll('{m}', '${from.month}');
+  n = n
+      .replaceAll('{month}', kEnglishMonths[periodEnd.month - 1])
+      .replaceAll('{y}', '${periodEnd.year}')
+      .replaceAll('{m}', '${periodEnd.month}');
   n = n.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
   return n.toLowerCase().endsWith('.xlsx') ? n : '$n.xlsx';
 }
