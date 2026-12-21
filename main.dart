@@ -6259,11 +6259,12 @@ class _MainHomeScreenState extends State<MainHomeScreen>
         rules: currentRules,
       );
 
-  /// نسخة تلقائية بعد أي حفظ (بنستنى ٣ ثواني عشان التعديلات المتتالية تتجمع)
+  /// نسخة احتياطية أوتوماتيك فورًا مجرد الإضافة أو التغيير (من غير تأجيل).
+  /// الكتابة نفسها بالترتيب (serialBackup) فالتعديلات المتتالية ما تتعارضش.
   void _scheduleAutoBackup() {
     _backupPending = true;
     _backupTimer?.cancel();
-    _backupTimer = Timer(const Duration(seconds: 3), _runAutoBackup);
+    unawaited(_runAutoBackup());
   }
 
   Future<void> _runAutoBackup() async {
