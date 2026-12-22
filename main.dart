@@ -144,6 +144,8 @@ class DailyRecord {
   String penaltyReason;
   String notes;
   String coveredBy;
+  String groupId; // طلب إجازة أكتر من يوم اتعمل مرة واحدة
+  bool groupStart; // أول يوم في الطلب
 
   DailyRecord({
     required this.id,
@@ -155,6 +157,8 @@ class DailyRecord {
     this.penaltyReason = '',
     this.notes = '',
     this.coveredBy = '',
+    this.groupId = '',
+    this.groupStart = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -167,6 +171,8 @@ class DailyRecord {
         'penaltyReason': penaltyReason,
         'notes': notes,
         'coveredBy': coveredBy,
+        'groupId': groupId,
+        'groupStart': groupStart,
       };
 
   factory DailyRecord.fromJson(Map<String, dynamic> j) => DailyRecord(
@@ -179,7 +185,50 @@ class DailyRecord {
         penaltyReason: j['penaltyReason'] ?? '',
         notes: j['notes'] ?? '',
         coveredBy: j['coveredBy'] ?? '',
+        groupId: j['groupId'] ?? '',
+        groupStart: j['groupStart'] == true,
       );
+}
+
+/// رقم طلب الأيام المتعددة: الجديد محفوظ في groupId، والقديم كان
+/// بيتحفظ في رقم السجل نفسه على شكل base_0 وbase_1 وهكذا.
+String recordGroupId(DailyRecord r) {
+  if (r.groupId.isNotEmpty) return r.groupId;
+  final m = RegExp(r'^(\d+)_(\d+)$').firstMatch(r.id);
+  return m == null ? '' : m.group(1)!;
+}
+
+bool isRecordGroupStart(DailyRecord r) {
+  if (r.groupId.isNotEmpty) return r.groupStart;
+  return RegExp(r'^\d+_0$').hasMatch(r.id);
+}
+
+/// أيام الطلب كله لو السجل ده أول يوم فيه واتعملوا كلهم منه مرة واحدة،
+/// وبشرط الأيام متتالية يوم ورا يوم من غير أي فاصل — لا يوم عمل
+/// ولا جمعة بينهم. لو الشرط مش متحقق بيرجع السجل لوحده بس.
+List<DailyRecord> wholeLeaveRequestRecords(
+    List<DailyRecord> records, DailyRecord r) {
+  if (!isRecordGroupStart(r)) return [r];
+  final gid = recordGroupId(r);
+  if (gid.isEmpty) return [r];
+  final group = records
+      .where((e) =>
+          recordGroupId(e) == gid &&
+          e.employeeId == r.employeeId &&
+          e.type == r.type)
+      .toList()
+    ..sort((a, b) => a.date.compareTo(b.date));
+  if (group.length < 2 || group.first.id != r.id) return [r];
+  for (var i = 1; i < group.length; i++) {
+    final prev = DateTime.tryParse(group[i - 1].date);
+    final cur = DateTime.tryParse(group[i].date);
+    if (prev == null || cur == null) return [r];
+    final diff = DateTime(cur.year, cur.month, cur.day)
+        .difference(DateTime(prev.year, prev.month, prev.day))
+        .inDays;
+    if (diff != 1) return [r];
+  }
+  return group;
 }
 
 class SupervisorMove {
@@ -7370,21 +7419,33 @@ class _MainHomeScreenState extends State<MainHomeScreen>
       _snack('تم تعديل السجل', undo: true);
   }
 
-  Future<void> _deleteRecord(String id) async {
+  Future<void> _deleteRecord(String id, {bool wholeGroup = true}) async {
       final victim = records.where((e) => e.id == id).toList();
-      if (victim.isNotEmpty) {
-        _pushUndo('مسح ${victim.first.type} لـ ${appName(victim.first.employeeName)}');
-      }
+      if (victim.isEmpty) return;
+      // إلغاء أول يوم في طلب إجازة أكتر من يوم بيلغي الطلب كله،
+      // بشرط اتعملوا كلهم منه والأيام متتالية من غير فاصل.
+      final targets = wholeGroup
+          ? wholeLeaveRequestRecords(records, victim.first)
+          : victim;
+      final ids = targets.map((e) => e.id).toSet();
+      _pushUndo(targets.length > 1
+          ? 'إلغاء طلب ${victim.first.type} ${targets.length} أيام لـ ${appName(victim.first.employeeName)}'
+          : 'مسح ${victim.first.type} لـ ${appName(victim.first.employeeName)}');
       setState(() {
-        final removed = records.where((e) => e.id == id).toList();
-        records.removeWhere((e) => e.id == id);
-        if (removed.isNotEmpty) {
-          final dt = DateTime.tryParse(removed.first.date);
+        records.removeWhere((e) => ids.contains(e.id));
+        final seen = <String>{};
+        for (final e in targets) {
+          if (!seen.add(e.date)) continue;
+          final dt = DateTime.tryParse(e.date);
           if (dt != null) _materializeWeek(dt);
         }
       });
       await _saveAll();
-      if (victim.isNotEmpty) _snack('تم مسح السجل', undo: true);
+      _snack(
+          targets.length > 1
+              ? 'تم إلغاء الطلب كله (${targets.length} أيام)'
+              : 'تم مسح السجل',
+          undo: true);
   }
 
   Future<void> _openRules({String? focusGroup, String? focusCardKey}) async {
@@ -9074,16 +9135,21 @@ class _ArabicCalendarDialogState extends State<ArabicCalendarDialog> {
 
 /// تأكيد قبل مسح سجل — المسح بضغطة واحدة كان بدون رجعة. بيرجع true لو اتمسح.
 Future<bool> confirmDeleteRecordDialog(BuildContext context, DailyRecord r,
-    Future<void> Function(String) onDelete) async {
+    Future<void> Function(String, {bool wholeGroup}) onDelete,
+    {List<DailyRecord>? records}) async {
   final dt = DateTime.tryParse(r.date);
+  final whole = records == null
+      ? const <DailyRecord>[]
+      : wholeLeaveRequestRecords(records, r);
   final ok = await showDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
       backgroundColor: kcSurf,
       title: const Text('تأكيد المسح',
           style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-      content: Text(
-          'مسح "${r.type}" لـ ${appName(r.employeeName)}${dt != null ? ' يوم ${weekdayName(dt)} ${formatArabicDate(dt)}' : ''}؟'),
+      content: Text(whole.length > 1
+          ? 'ده أول يوم في طلب ${r.type} ${whole.length} أيام متتالية لـ ${appName(r.employeeName)}.\nإلغاؤه هيلغي الطلب كله ويتشال من كل الأيام. متأكد؟'
+          : 'مسح "${r.type}" لـ ${appName(r.employeeName)}${dt != null ? ' يوم ${weekdayName(dt)} ${formatArabicDate(dt)}' : ''}؟'),
       actions: [
         TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -9092,7 +9158,7 @@ Future<bool> confirmDeleteRecordDialog(BuildContext context, DailyRecord r,
           style: FilledButton.styleFrom(
               backgroundColor: const Color(0xFFDC2626)),
           onPressed: () => Navigator.pop(ctx, true),
-          child: const Text('مسح'),
+          child: Text(whole.length > 1 ? 'إلغاء الطلب كله' : 'مسح'),
         ),
       ],
     ),
@@ -9142,7 +9208,7 @@ Future<bool> showRecordDialog(
   required Future<void> Function(DailyRecord) onAdd,
   required Future<void> Function(List<DailyRecord>) onAddMany,
   required Future<void> Function(String, DailyRecord) onUpdate,
-  required Future<void> Function(String) onDelete,
+  required Future<void> Function(String, {bool wholeGroup}) onDelete,
   required void Function(String, {bool isError}) onNotify,
   void Function(DateTime)? onSavedDate,
   DailyRecord? editing,
@@ -9623,7 +9689,9 @@ Future<bool> showRecordDialog(
                         if (!ctx.mounted) return;
                       }
                     }
-                    DailyRecord build(DateTime d, String id) => DailyRecord(
+                    DailyRecord build(DateTime d, String id,
+                            {String groupId = '', bool groupStart = false}) =>
+                        DailyRecord(
                           id: id,
                           date: formatDateIso(d),
                           employeeId: selectedEmp.id,
@@ -9634,6 +9702,15 @@ Future<bool> showRecordDialog(
                               isTask ? taskSubType : reasonCtrl.text.trim(),
                           notes: notesCtrl.text.trim(),
                           coveredBy: isTask ? '' : coveredBy,
+                          groupId: groupId.isNotEmpty
+                              ? groupId
+                              : (editing == null
+                                  ? ''
+                                  : recordGroupId(editing)),
+                          groupStart: groupId.isNotEmpty
+                              ? groupStart
+                              : (editing != null &&
+                                  isRecordGroupStart(editing)),
                         );
                     final baseId =
                         DateTime.now().millisecondsSinceEpoch.toString();
@@ -9654,7 +9731,8 @@ Future<bool> showRecordDialog(
                       }
                       final list = <DailyRecord>[
                         for (var i = 0; i < days.length; i++)
-                          build(days[i], '${baseId}_$i'),
+                          build(days[i], '${baseId}_$i',
+                              groupId: baseId, groupStart: i == 0),
                       ];
                       onSavedDate?.call(recordDate);
                       saving = true;
@@ -9690,7 +9768,9 @@ Future<bool> showRecordDialog(
                       onSavedDate?.call(recordDate);
                       saving = true;
                       Navigator.pop(ctx);
-                      if (editing != null) await onDelete(editing.id);
+                      if (editing != null) {
+                        await onDelete(editing.id, wholeGroup: false);
+                      }
                       await onUpdate(clash.id,
                           build(recordDate, clash.id));
                       finish();
@@ -9733,7 +9813,7 @@ class DailyTab extends StatefulWidget {
   final Map<String, Map<String, Map<String, String>>> weeklyJokers;
   final bool rotationSwapped;
   final Future<void> Function(DailyRecord) onAdd;
-  final Future<void> Function(String) onDelete;
+  final Future<void> Function(String, {bool wholeGroup}) onDelete;
   final Future<void> Function(List<DailyRecord>) onAddMany;
   final Future<void> Function(String, DailyRecord) onUpdate;
   final void Function(String, {bool isError}) onNotify;
@@ -10400,7 +10480,8 @@ class _DailyTabState extends State<DailyTab> {
   }
 
   void _confirmDeleteRecord(DailyRecord r) =>
-      confirmDeleteRecordDialog(context, r, widget.onDelete);
+      confirmDeleteRecordDialog(context, r, widget.onDelete,
+          records: widget.records);
 
   Future<bool> _openAddDialog(
           {DailyRecord? editing,
@@ -13664,7 +13745,7 @@ class EmployeeProfileScreen extends StatefulWidget {
   final Future<void> Function(DailyRecord) onAddRecord;
   final Future<void> Function(List<DailyRecord>) onAddManyRecords;
   final Future<void> Function(String, DailyRecord) onUpdateRecord;
-  final Future<void> Function(String) onDeleteRecord;
+  final Future<void> Function(String, {bool wholeGroup}) onDeleteRecord;
   final Future<void> Function(String, Map<String, Map<String, String>>)
       onUpdateJokers;
   final Future<void> Function(String, List<SupervisorMove>) onUpdateSupervisors;
@@ -13819,7 +13900,8 @@ class _EmployeeProfileScreenState extends State<EmployeeProfileScreen> {
               icon: Icon(Icons.delete_outline_rounded, size: 19, color: kcRed),
               onPressed: () async {
                 await confirmDeleteRecordDialog(
-                    context, r, widget.onDeleteRecord);
+                    context, r, widget.onDeleteRecord,
+                    records: widget.records);
                 _refresh();
               },
             ),
