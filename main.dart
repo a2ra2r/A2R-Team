@@ -456,7 +456,12 @@ Map<String, Map<String, int>> parseYearBalances(dynamic raw) {
   return out;
 }
 
-/// رصيد الموظف في سنة معيّنة (الرصيد بيبدأ من جديد كل ١ يناير):
+/// سنة الإجازات بتبدأ ٢١ ديسمبر: من ٢١/١٢ اليوم بيتحسب في رصيد السنة اللي جاية
+/// (٢١/١٢/٢٠٢٦ لحد ٢٠/١٢/٢٠٢٧ = رصيد ٢٠٢٧).
+int leaveYearOf(DateTime d) =>
+    (d.month == 12 && d.day >= 21) ? d.year + 1 : d.year;
+
+/// رصيد الموظف في سنة إجازات معيّنة (الرصيد بيبدأ من جديد كل ٢١ ديسمبر):
 /// آخر إعداد من السنة دي أو اللي قبلها — الرصيد الخاص بالموظف يكسب رصيد الكل في نفس السنة —
 /// ولو مفيش أي إعداد ← الرصيد القديم المحفوظ في الموظف (فـ ٢٠٢٦ متتغيرش).
 int balanceFor(Employee e, int year, String type, [TeamRules? rules]) {
@@ -511,7 +516,7 @@ int usedLeaveInYear(
   return records.where((r) {
         if (r.employeeId != emp.id || r.type != type) return false;
         final dt = DateTime.tryParse(r.date);
-        return dt != null && dt.year == year;
+        return dt != null && leaveYearOf(dt) == year;
       }).length +
       // v7: الإجازات اللي اتضافت بإيدك في تقفيل الشهر بتتخصم من الرصيد
       manualLeaveInYear(emp.id, type, year);
@@ -4155,7 +4160,7 @@ int manualLeaveInYear(String empId, String type, int year, [TeamRules? rules]) {
     final e = m[empId];
     if (e == null) return;
     final to = DateTime.tryParse(e.toIso) ?? DateTime.tryParse(p);
-    if (to == null || to.year != year) return;
+    if (to == null || leaveYearOf(to) != year) return;
     n += e.of(type);
   });
   return n;
@@ -7283,7 +7288,8 @@ class _MainHomeScreenState extends State<MainHomeScreen>
           employees.where((e) => e.id == r.employeeId).toList();
       if (empMatch.isNotEmpty && appSettings.overWarn) {
         final emp = empMatch.first;
-        final yr = DateTime.tryParse(r.date)?.year ?? DateTime.now().year;
+        final _rd = DateTime.tryParse(r.date);
+        final yr = _rd != null ? leaveYearOf(_rd) : leaveYearOf(DateTime.now());
         if (r.type == 'اعتيادي') {
           final used = usedLeaveInYear(emp, records, 'اعتيادي', yr);
           if (used > annualBalanceFor(emp, yr)) {
@@ -7329,7 +7335,8 @@ class _MainHomeScreenState extends State<MainHomeScreen>
       var warn = '';
       if (emp.isNotEmpty && (r0.type == 'اعتيادي' || r0.type == 'عارضة')) {
         final e = emp.first;
-        final yr = DateTime.tryParse(r0.date)?.year ?? DateTime.now().year;
+        final _rd0 = DateTime.tryParse(r0.date);
+        final yr = _rd0 != null ? leaveYearOf(_rd0) : leaveYearOf(DateTime.now());
         final used = usedLeaveInYear(e, records, r0.type, yr);
         final bal = r0.type == 'اعتيادي' ? annualBalanceFor(e, yr) : casualBalanceFor(e, yr);
         if (used > bal) warn = ' — تنبيه: تجاوز الرصيد ($used/$bal)';
@@ -9256,7 +9263,7 @@ Future<bool> showRecordDialog(
     ),
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setModal) {
-        final yr = recordDate.year;
+        final yr = leaveYearOf(recordDate);
         final usedAnnual =
             usedLeaveInYear(selectedEmp, records, 'اعتيادي', yr);
         final usedCasual =
@@ -12133,7 +12140,7 @@ class _MonthlyTabState extends State<MonthlyTab> {
   }
 
   void _openEmployeeDetails(Employee emp, List<DailyRecord> empRecs) {
-    final yr = toDate.year;
+    final yr = leaveYearOf(toDate);
     final usedAnnual = usedLeaveInYear(emp, widget.records, 'اعتيادي', yr);
     final usedCasual = usedLeaveInYear(emp, widget.records, 'عارضة', yr);
     final remAnnual = annualBalanceFor(emp, yr) - usedAnnual;
@@ -12451,7 +12458,7 @@ class _MonthlyTabState extends State<MonthlyTab> {
   Widget build(BuildContext context) {
     final recs = _filteredRecords();
     final visibleEmps = _filteredEmployees();
-    final yr = toDate.year;
+    final yr = leaveYearOf(toDate);
 
     return Scaffold(
       appBar: AppBar(
@@ -12697,7 +12704,7 @@ Future<void> showEditEmployeeDialog(
 }) async {
   final nameCtrl = TextEditingController(text: emp?.name ?? '');
   final unitCtrl = TextEditingController(text: emp?.unit ?? '');
-  final yr = DateTime.now().year;
+  final yr = leaveYearOf(DateTime.now());
   final probe = emp ??
       Employee(
           id: '_new',
@@ -13095,7 +13102,7 @@ class _TeamTabState extends State<TeamTab> {
           title:
               Text(e.name, style: const TextStyle(fontWeight: FontWeight.bold)),
           subtitle: Builder(builder: (_) {
-            final yr = DateTime.now().year;
+            final yr = leaveYearOf(DateTime.now());
             final ua = usedLeaveInYear(e, widget.records, 'اعتيادي', yr);
             final uc = usedLeaveInYear(e, widget.records, 'عارضة', yr);
             final low = lowBalance(e, widget.records, yr);
@@ -13692,7 +13699,7 @@ class EmployeeProfileScreen extends StatefulWidget {
 class _EmployeeProfileScreenState extends State<EmployeeProfileScreen> {
   bool _allLeaves = false;
   bool _allMoves = false;
-  int _year = DateTime.now().year;
+  int _year = leaveYearOf(DateTime.now());
 
   Employee? get _emp {
     for (final e in widget.employees) {
@@ -14088,7 +14095,7 @@ class _EmployeeProfileScreenState extends State<EmployeeProfileScreen> {
     int count(String t) => widget.records.where((r) {
           if (r.employeeId != e.id || r.type != t) return false;
           final d = DateTime.tryParse(r.date);
-          return d != null && d.year == _year;
+          return d != null && leaveYearOf(d) == _year;
         }).length;
     final manA = manualLeaveInYear(e.id, 'اعتيادي', _year);
     final manC = manualLeaveInYear(e.id, 'عارضة', _year);
@@ -14689,7 +14696,7 @@ String employeeStatementText(
       return false;
     }
     final d = DateTime.tryParse(r.date);
-    return d != null && d.year == year;
+    return d != null && leaveYearOf(d) == year;
   }).toList()
     ..sort((a, b) => a.date.compareTo(b.date));
   final sb = StringBuffer();
@@ -14728,7 +14735,7 @@ String employeeStatementText(
 
 Future<void> showEmployeeStatement(
     BuildContext context, Employee e, List<DailyRecord> records) async {
-  var year = DateTime.now().year;
+  var year = leaveYearOf(DateTime.now());
   await showModalBottomSheet(
     context: context,
     isScrollControlled: true,
@@ -14827,7 +14834,7 @@ List<int>? buildYearBalanceReportBytes(
   int count(Employee e, String t) => records.where((r) {
         if (r.employeeId != e.id || r.type != t) return false;
         final d = DateTime.tryParse(r.date);
-        return d != null && d.year == year;
+        return d != null && leaveYearOf(d) == year;
       }).length;
   var row = 1;
   for (final e in employees) {
@@ -14880,7 +14887,7 @@ class YearBalancesScreen extends StatefulWidget {
 }
 
 class _YearBalancesScreenState extends State<YearBalancesScreen> {
-  int year = DateTime.now().year;
+  int year = leaveYearOf(DateTime.now());
   late final TextEditingController aCtl;
   late final TextEditingController cCtl;
 
@@ -15046,7 +15053,7 @@ class _YearBalancesScreenState extends State<YearBalancesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final now = DateTime.now().year;
+    final now = leaveYearOf(DateTime.now());
     final years = <int>{now - 1, now, now + 1, year}.toList()..sort();
     final people = _people;
     return Scaffold(
@@ -15080,7 +15087,7 @@ class _YearBalancesScreenState extends State<YearBalancesScreen> {
           ),
           const SizedBox(height: 8),
           Text(
-            'الرصيد بيبدأ من جديد كل ١ يناير. اللي استخدمه الموظف بيتحسب من إجازات السنة دي بس.',
+            'الرصيد بيبدأ من جديد كل ٢١ ديسمبر (سنة ٢٠٢٧ مثلًا من ٢١/١٢/٢٠٢٦ لحد ٢٠/١٢/٢٠٢٧). اللي استخدمه الموظف بيتحسب من إجازات سنة الرصيد دي بس.',
             style: TextStyle(fontSize: 12.5, color: kcT60),
           ),
           const SizedBox(height: 12),
