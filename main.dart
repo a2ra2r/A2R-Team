@@ -6586,28 +6586,14 @@ class _MainHomeScreenState extends State<MainHomeScreen>
 
   // ---------- مين إجازة النهارده (أول ما التطبيق يفتح) ----------
 
-  Map<String, String> _jokerDayMap(DateTime d) {
-    final sat = getNearestSaturday(d);
-    final wk = formatDateIso(sat);
-    final idx = daysBetween(sat, d);
-    final Map<String, String>? saved =
-        (idx >= 0 && idx < 6) ? (weeklyJokers[wk]?['$idx']) : null;
-    if (saved != null) {
-      return withStrengthCover(saved,
-          dt: d,
-          jokerNames: activeJokerNames,
-          employees: employees,
-          records: records,
-          keep: manualNamesOfDay(weeklyJokers[wk], idx));
-    }
-    return buildSmartDayJokerMap(
-          dt: d,
-          jokerNames: activeJokerNames,
-          employees: employees,
-          records: records,
-          rotationSwapped: rotationSwapped,
-        );
-  }
+  Map<String, String> _jokerDayMap(DateTime d) => jokerSheetDayMapFor(
+        date: d,
+        employees: employees,
+        records: records,
+        jokerNames: activeJokerNames,
+        weeklyJokers: weeklyJokers,
+        rotationSwapped: rotationSwapped,
+      );
 
   /// [force] = من الزرار (بيظهر حتى لو اتعرض النهارده أو مفيش حاجة).
   Future<void> _showTodayLeaves({bool force = false}) async {
@@ -7945,7 +7931,16 @@ Map<String, String> jokerSheetDayMapFor({
           dayIdx < 6 &&
           weeklyJokers.containsKey(wkKey) &&
           weeklyJokers[wkKey]?['$dayIdx'] != null)
-      ? withStrengthCover(weeklyJokers[wkKey]!['$dayIdx']!,
+      ? withStrengthCover(
+          reconcileDayRecordCells(
+            dayMap: weeklyJokers[wkKey]!['$dayIdx']!,
+            dt: date,
+            employees: employees,
+            records: records,
+            jokerNames: jokerNames,
+            rotationSwapped: rotationSwapped,
+            manualNames: manualNamesOfDay(weeklyJokers[wkKey], dayIdx),
+          ),
           dt: date,
           jokerNames: jokerNames,
           employees: employees,
@@ -7995,26 +7990,15 @@ Map<String, List<Map<String, String>>> computeUnitRoster({
       }
     }
 
-    // 2) خريطة شيت الجواكر لهذا اليوم (لو محفوظة يدوياً نستخدمها، وإلا نحسبها ذكياً)
-    final sat = getNearestSaturday(selectedDate);
-    final wkKey = formatDateIso(sat);
-    final dayIdx = daysBetween(sat, selectedDate);
-    final Map<String, String> jokerSheetDayMap =
-        (dayIdx >= 0 && dayIdx < 6 && weeklyJokers.containsKey(wkKey) &&
-                weeklyJokers[wkKey]?['$dayIdx'] != null)
-            ? withStrengthCover(weeklyJokers[wkKey]!['$dayIdx']!,
-                dt: selectedDate,
-                jokerNames: jokerNames,
-                employees: employees,
-                records: records,
-                keep: manualNamesOfDay(weeklyJokers[wkKey], dayIdx))
-            : buildSmartDayJokerMap(
-                dt: selectedDate,
-                jokerNames: jokerNames,
-                employees: employees,
-                records: records,
-                rotationSwapped: rotationSwapped,
-              );
+    // 2) خريطة شيت الجواكر لهذا اليوم (نفس اللي الشيت بيطلع بيه بالظبط)
+    final Map<String, String> jokerSheetDayMap = jokerSheetDayMapFor(
+      date: selectedDate,
+      employees: employees,
+      records: records,
+      jokerNames: jokerNames,
+      weeklyJokers: weeklyJokers,
+      rotationSwapped: rotationSwapped,
+    );
 
     String? sheetAssignmentFor(String nameNorm) {
       for (final entry in jokerSheetDayMap.entries) {
@@ -8633,6 +8617,118 @@ Map<String, List<DailyRecord>> upcomingLeaves(
   return out;
 }
 
+/// أسماء الجواكر اللي مكانهم في اليوم ده متحدد بسجل صريح في اليومية
+/// (إجازة / تكليف / تغطية مسجلة لحد).
+Set<String> recordDrivenJokers(
+    List<DailyRecord> dayRecords, List<String> jokerNames) {
+  final out = <String>{};
+  for (final j in jokerNames) {
+    final driven = dayRecords.any((r) =>
+        (sameShort(r.employeeName, j) &&
+            (isLeaveType(r.type) || r.type == 'تكليف')) ||
+        (r.coveredBy.trim().isNotEmpty && sameShort(r.coveredBy, j)));
+    if (driven) out.add(j);
+  }
+  return out;
+}
+
+/// أسبوع/يوم محفوظ قبل ما سجل يتسجل (تكليف مثلًا) كان بيطلع في الشيت
+/// والمشاركة زي ما هو، فالبيانات تبان غلط وفحص الأسبوع يقول مفيش مشاكل.
+/// هنا خانات أصحاب السجلات الصريحة بتتاخد من التوليد الذكي (نفس منطق
+/// statusFor بالظبط) — ما عدا الخانات المعدّلة بإيدك، دي بتفضل زي ما هي
+/// وفحص الأسبوع بينبّه لو خالفت السجل.
+Map<String, String> reconcileDayRecordCells({
+  required Map<String, String> dayMap,
+  required DateTime dt,
+  required List<Employee> employees,
+  required List<DailyRecord> records,
+  required List<String> jokerNames,
+  required bool rotationSwapped,
+  Set<String> manualNames = const <String>{},
+  TeamRules? rules,
+}) {
+  final iso = formatDateIso(dt);
+  final driven = recordDrivenJokers(
+      records.where((r) => r.date == iso).toList(), jokerNames);
+  final targets =
+      driven.where((j) => !manualNames.any((m) => sameShort(m, j))).toList();
+  if (targets.isEmpty) return Map<String, String>.from(dayMap);
+  final generated = buildSmartDayJokerMap(
+    dt: dt,
+    jokerNames: jokerNames,
+    employees: employees,
+    records: records,
+    rotationSwapped: rotationSwapped,
+    rules: rules,
+  );
+  final out = Map<String, String>.from(dayMap);
+  for (final j in targets) {
+    String? gk;
+    for (final k in generated.keys) {
+      if (sameShort(k, j)) gk = k;
+    }
+    if (gk != null) out[j] = generated[gk]!;
+  }
+  return out;
+}
+
+/// نفس اللي فوق على أسبوع محفوظ كله (نسخة جديدة، المحفوظ ما بيتلمسش).
+Map<String, Map<String, String>> reconcileWeekRecordCells({
+  required Map<String, Map<String, String>> week,
+  required DateTime weekStart,
+  required List<Employee> employees,
+  required List<DailyRecord> records,
+  required List<String> jokerNames,
+  required bool rotationSwapped,
+  TeamRules? rules,
+}) {
+  final out = <String, Map<String, String>>{};
+  week.forEach((k, v) => out[k] = Map<String, String>.from(v));
+  for (var d = 0; d < 6; d++) {
+    final m = week['$d'];
+    if (m == null) continue;
+    out['$d'] = reconcileDayRecordCells(
+      dayMap: m,
+      dt: addDays(weekStart, d),
+      employees: employees,
+      records: records,
+      jokerNames: jokerNames,
+      rotationSwapped: rotationSwapped,
+      manualNames: manualNamesOfDay(week, d),
+      rules: rules,
+    );
+  }
+  return out;
+}
+
+/// جوكر متسجل تكليف/تغطية في وحدة بس خانته في الشيت في مكان تاني
+/// (غالبًا خانة يدوية قديمة) — فحص الأسبوع لازم يقولها بدل «مفيش مشاكل».
+List<String> jokerRecordPlacedIssues(Map<String, String> dayMap,
+    List<DailyRecord> dayRecords, List<String> jokerNames) {
+  final out = <String>[];
+  for (final j in jokerNames) {
+    final v = (dayMap[j] ?? '').trim();
+    final sheetUnit = matchUnitKeyGlobal(v);
+    void check(String kind, String unit) {
+      final uk = matchUnitKeyGlobal(unit);
+      if (uk == null || sheetUnit == uk) return;
+      out.add(v.isEmpty
+          ? '${shortName(j)} متسجل $kind في $unit ومش محطوط في الشيت'
+          : '${shortName(j)} متسجل $kind في $unit ومحطوط في $v');
+    }
+
+    for (final r in dayRecords) {
+      if (r.type == 'تكليف' && sameShort(r.employeeName, j)) {
+        check('تكليف', r.unit);
+      }
+      if (r.coveredBy.trim().isNotEmpty && sameShort(r.coveredBy, j)) {
+        check('تغطية', r.unit);
+      }
+    }
+  }
+  return out;
+}
+
 /// جوكر متسجل إجازة بس متحطّ في وحدة في جدول الأسبوع.
 List<String> jokerLeavePlacedIssues(Map<String, String> dayMap,
     List<DailyRecord> dayRecords, List<String> jokerNames) {
@@ -8680,6 +8776,7 @@ List<String> weekCheckIssues({
         rotationSwapped: rotationSwapped,
       ).problems,
       ...jokerLeavePlacedIssues(week['$d'] ?? const {}, dayRecs, jokerNames),
+      ...jokerRecordPlacedIssues(week['$d'] ?? const {}, dayRecs, jokerNames),
     };
     for (final p in probs) {
       out.add('${weekdayName(dt)}: $p');
@@ -11299,7 +11396,17 @@ class _WeeklyTabState extends State<WeeklyTab> {
   Map<String, Map<String, String>> _weekForOutput() {
     final saved = widget.weeklyJokers[weekKey];
     if (saved == null) return _generateSmartWeek();
-    return weekWithStrengthCover(saved,
+    // الأسبوع المحفوظ ممكن يكون قبل تسجيل تكليف/إجازة — خانات أصحاب
+    // السجلات تتظبط على السجل (اليدوي زي ما هو وفحص الأسبوع بينبّه)
+    final reconciled = reconcileWeekRecordCells(
+      week: saved,
+      weekStart: weekStart,
+      employees: widget.employees,
+      records: widget.records,
+      jokerNames: widget.jokerNames,
+      rotationSwapped: widget.rotationSwapped,
+    );
+    return weekWithStrengthCover(reconciled,
         weekStart: weekStart,
         jokerNames: widget.jokerNames,
         employees: widget.employees,
