@@ -1994,6 +1994,26 @@ void applyCustomRulesToDay({
   // v17 (طلب أحمد): ناس «زر التناوب» أساسيين في وحدتهم — مبيتاخدوش بدل إجازة / تغطية
   bool rotPerson(String k) => TR.isRotationPersonName(k);
 
+  // طلب أحمد ٣١/١٢: الاتنين بتوع التناوب ميتجمعوش في وحدة واحدة تلقائيًا —
+  // التجميع بس بتسجيل تغطية أو تكليف صريح (أو تعديل يدوي). قاعدة إضافية
+  // (يوم ثابت/تثبيت/أسبوعي) ما تنقلش واحد منهم لوحدة شريكه.
+  bool rotGather(String k, String unit) {
+    if (!rotPerson(k)) return false;
+    final uk = unitKey(unit);
+    if (uk == unitKey(bases[k] ?? '')) return false;
+    for (final m in TR.rotationRules()) {
+      final lead = '${m['rotationLead'] ?? ''}';
+      final ps =
+          (m['partners'] as List?)?.map((e) => '$e').toList() ?? const <String>[];
+      if (!sameShort(k, lead) && !ps.any((x) => sameShort(k, x))) continue;
+      if (uk == unitKey('${m['rotUnitA'] ?? ''}') ||
+          uk == unitKey('${m['rotUnitB'] ?? ''}')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // 0) يوم راحة: لا يُوزَّع الموظف في ذلك اليوم (يصبح احتياطي).
   // الأولوية للقواعد الأساسية والسجلات: من عليه سجل لا يُلمس.
   bool offToday(String k) => active.any((r) =>
@@ -2018,6 +2038,7 @@ void applyCustomRulesToDay({
       final k = keyFor(p);
       if (k == null || recordDriven(k) || offToday(k)) continue;
       if (dayMap[k] != bases[k]) continue;
+      if (rotGather(k, r.unit)) continue;
       dayMap[k] = r.unit;
     }
   }
@@ -2028,6 +2049,7 @@ void applyCustomRulesToDay({
       final k = keyFor(p);
       if (k == null || recordDriven(k) || offToday(k)) continue;
       if (dayMap[k] != bases[k]) continue;
+      if (rotGather(k, r.unit)) continue;
       dayMap[k] = r.unit;
     }
   }
@@ -2055,7 +2077,9 @@ void applyCustomRulesToDay({
     }
     if (pick == null) {
       for (var i = 0; i < r.units.length; i++) {
-        if (r.dayOf(i) == dt.weekday && !TR.unitClosedOn(unitKey(r.units[i]), dt)) {
+        if (r.dayOf(i) == dt.weekday &&
+            !TR.unitClosedOn(unitKey(r.units[i]), dt) &&
+            !rotGather(k, r.units[i])) {
           pick = r.units[i];
           break;
         }
@@ -2071,7 +2095,7 @@ void applyCustomRulesToDay({
       final idx = freeDays.indexOf(dt.weekday);
       if (anyDay.isNotEmpty && idx >= 0) {
         final u = anyDay[idx % anyDay.length];
-        if (!TR.unitClosedOn(unitKey(u), dt)) pick = u;
+        if (!TR.unitClosedOn(unitKey(u), dt) && !rotGather(k, u)) pick = u;
       }
     }
     if (pick != null) dayMap[k] = pick;
@@ -4539,20 +4563,6 @@ Map<String, String> buildSmartDayJokerMap({
     return sameShort(own, a) ? b : a;
   }
 
-  /// v18 (طلب أحمد): لو وحدة من وحدتي التناوب فيها إجازة والتانية لأ ← الاتنين بيتنقلوا لها
-  /// وبيبقوا «أساسي» فيها (اسم الوحدة بس، من عدد قوتها — مش «تغطية» ولا بدل الإجازة).
-  /// ولو الاتنين ناقصين مفيش نقل.
-  String? rotationCoverOf(String n) {
-    final m = rotationRuleOf(n);
-    if (m == null) return null;
-    final a = '${m['rotUnitA'] ?? ''}', b = '${m['rotUnitB'] ?? ''}';
-    if (a.isEmpty || b.isEmpty) return null;
-    final aShort = unitHasLeave(a);
-    final bShort = unitHasLeave(b);
-    if (aShort == bShort) return null;
-    return aShort ? a : b;
-  }
-
   // v17 (طلب أحمد): ناس التناوب أساسيين — عمرهم ما يتاخدوا بدل إجازة / تغطية بالسلاسل والاحتياطي
   bool isRotationMember(String n) => rotationRuleOf(n) != null;
   bool rotationTaken(String n) => isRotationMember(n);
@@ -4752,6 +4762,10 @@ Map<String, String> buildSmartDayJokerMap({
 
   /// المكان الأساسي الثابت للجوكر (طول الأسبوع — التحرك للتغطية فقط).
   String baseFor(String name) {
+    // التناوب أساسي في وحدته — مكانه من قاعدة التناوب قبل أي كارت/قاعدة تانية،
+    // عشان مفيش قاعدة تجمّع الاتنين في وحدة واحدة تلقائيًا.
+    final rotFirst = rotationRuleOf(name);
+    if (rotFirst != null) return rotationHomeOf(rotFirst, name);
     final card = cardOf(name);
     if (card != null) {
       final b = cardBaseToday(card);
@@ -4839,9 +4853,11 @@ Map<String, String> buildSmartDayJokerMap({
     // 4ب. v9: احتياطي جوكر غايب (كارت «الجوكر ووحداته»)
     final ac = awayCover[nNorm];
     if (ac != null) return '$ac (تغطية)';
-    // 5. قاعدة التناوب — v18 (طلب أحمد): أساسي في وحدة التناوب بتاعته (حسب زر التناوب).
-    // لو وحدة من الوحدتين فيها إجازة ← الاتنين بيتنقلوا لها «أساسي» (اسم الوحدة بس، من عدد قوتها).
-    if (isRotationMember(nNorm)) return rotationCoverOf(nNorm) ?? defaultUnit;
+    // 5. قاعدة التناوب (طلب أحمد ٣١/١٢): كل واحد أساسي في وحدة التناوب بتاعته
+    // (حسب زر التناوب) وميروحش مع شريكه — الاتنين ميتجمعوش في وحدة واحدة
+    // تلقائيًا حتى لو فيها إجازة والعدد زيادة. التجميع بس لو أحمد سجّل
+    // تغطية أو تكليف صريح (الخطوات ٢ و٣ فوق) أو عدّل الخانة بإيده.
+    if (isRotationMember(nNorm)) return defaultUnit;
     // 7. الجوكر المربوط: وحدات تغطيته وقت الإجازة فقط
     final mohCovers = moharamRuleOf(nNorm);
     if (mohCovers != null &&
@@ -8079,7 +8095,7 @@ Map<String, List<Map<String, String>>> computeUnitRoster({
       }
 
       // أولوية 3ب (v13): ربط عام — الموظف ياخد مكان زميله وقت إجازته
-      {
+      if (!currentRules.isRotationPersonName(emp.name)) {
         var linkedAny = false;
         for (final lr in currentRules.custom.where(
             (x) => x.enabled && x.isComplete && x.type == kRuleLinkAny)) {
@@ -8156,6 +8172,47 @@ List<String> shortUnitsOn(
     final present = roster[unit]?.length ?? 0;
     if (present < req) {
       out.add('${currentRules.isSingleUnit(unit) ? '⚠️ ' : ''}$unit ($present/$req)');
+    }
+  }
+  return out;
+}
+
+/// طلب أحمد ٣١/١٢: عدد الوحدة ما يقلش تلقائيًا — ولو تسجيل أحمد نفسه
+/// (إجازة/تكليف/تغطية) هيقلل وحدة تحت العدد المطلوب، يطلعله تنبيه قبل الحفظ.
+/// بيرجع رسايل الوحدات اللي عددها هيقل وتبقى ناقصة (فاضية = مفيش).
+List<String> unitCountDropWarnings({
+  required DateTime date,
+  required List<Employee> employees,
+  required List<DailyRecord> recordsBefore,
+  required List<DailyRecord> recordsAfter,
+  required List<String> jokerNames,
+  required Map<String, Map<String, Map<String, String>>> weeklyJokers,
+  required bool rotationSwapped,
+}) {
+  if (date.weekday == DateTime.friday) return const [];
+  final iso = formatDateIso(date);
+  Map<String, List<Map<String, String>>> rosterOf(
+          List<DailyRecord> records) =>
+      computeUnitRoster(
+        date: date,
+        dayRecords: records.where((r) => r.date == iso).toList(),
+        employees: employees,
+        records: records,
+        jokerNames: jokerNames,
+        weeklyJokers: weeklyJokers,
+        rotationSwapped: rotationSwapped,
+      );
+  final before = rosterOf(recordsBefore);
+  final after = rosterOf(recordsAfter);
+  final out = <String>[];
+  for (final unit in baseUnitNames) {
+    if (currentRules.unitClosedOn(unit, date)) continue;
+    final req = currentRules.requiredIn(unit);
+    if (req <= 0) continue;
+    final b = before[unit]?.length ?? 0;
+    final a = after[unit]?.length ?? 0;
+    if (a < b && a < req) {
+      out.add('عدد $unit هيقل من $b لـ $a والمطلوب $req — هتبقى ناقصة');
     }
   }
   return out;
@@ -8652,6 +8709,27 @@ Map<String, String> reconcileDayRecordCells({
       records.where((r) => r.date == iso).toList(), jokerNames);
   final targets =
       driven.where((j) => !manualNames.any((m) => sameShort(m, j))).toList();
+  // طلب أحمد ٣١/١٢: أسبوع محفوظ كان مجمّع الاتنين بتوع التناوب في وحدة
+  // واحدة تلقائيًا (قاعدة قديمة) — خانة التناوب اللي في وحدة من وحدتيه
+  // ومش يدوية ومفيش تسجيل تغطية/تكليف بيحرّكه ترجع لمكانها من التوليد،
+  // عشان العرض والشيتات واللوحة يتصلحوا من غير إعادة توليد الأسبوع.
+  final rotRules = (rules ?? currentRules).effective().rotationRules();
+  for (final j in jokerNames) {
+    if (targets.any((t) => sameShort(t, j))) continue;
+    if (manualNames.any((m) => sameShort(m, j))) continue;
+    final savedUnit = matchUnitKeyGlobal(dayMap[j] ?? '');
+    if (savedUnit == null) continue;
+    for (final m in rotRules) {
+      final lead = '${m['rotationLead'] ?? ''}';
+      final ps =
+          (m['partners'] as List?)?.map((e) => '$e').toList() ?? const <String>[];
+      if (!sameShort(j, lead) && !ps.any((x) => sameShort(j, x))) continue;
+      final a = matchUnitKeyGlobal('${m['rotUnitA'] ?? ''}');
+      final b = matchUnitKeyGlobal('${m['rotUnitB'] ?? ''}');
+      if (savedUnit == a || savedUnit == b) targets.add(j);
+      break;
+    }
+  }
   if (targets.isEmpty) return Map<String, String>.from(dayMap);
   final generated = buildSmartDayJokerMap(
     dt: dt,
@@ -9722,10 +9800,11 @@ Future<bool> showRecordDialog(
                 FilledButton.icon(
                   onPressed: () async {
                     // v19: تحذير لو المكلّف / اللي هيغطي متسجل في مكان تاني نفس اليوم (مش بيمنع)
+                    // + طلب أحمد ٣١/١٢: تنبيه لو التسجيل ده هيقلل عدد وحدة تحت المطلوب.
                     final who = isTask
                         ? shortName(selectedEmp.name)
                         : coveredBy.trim();
-                    if (who.isNotEmpty) {
+                    {
                       final dates = (editing == null &&
                               multiDay &&
                               isLeaveType(selectedType))
@@ -9737,29 +9816,65 @@ Future<bool> showRecordDialog(
                       final msgs = <String>[];
                       for (final d in dates) {
                         final iso = formatDateIso(d);
-                        var sheet = <String, String>{};
-                        try {
-                          sheet = jokerSheetDayMapFor(
-                            date: d,
-                            employees: employees,
-                            records: others,
-                            jokerNames: jokerNames,
-                            weeklyJokers: weeklyJokers,
-                            rotationSwapped: rotationSwapped,
+                        String prefix(String m) => dates.length > 1
+                            ? '${formatArabicDate(d)}: $m'
+                            : m;
+                        if (who.isNotEmpty) {
+                          var sheet = <String, String>{};
+                          try {
+                            sheet = jokerSheetDayMapFor(
+                              date: d,
+                              employees: employees,
+                              records: others,
+                              jokerNames: jokerNames,
+                              weeklyJokers: weeklyJokers,
+                              rotationSwapped: rotationSwapped,
+                            );
+                          } catch (_) {}
+                          final c = personDayConflicts(
+                            person: who,
+                            dayRecords:
+                                others.where((r) => r.date == iso).toList(),
+                            sheet: sheet,
+                            targetUnit: isTask ? taskUnit : selectedEmp.unit,
+                            selfTask: isTask,
                           );
-                        } catch (_) {}
-                        final c = personDayConflicts(
-                          person: who,
-                          dayRecords:
-                              others.where((r) => r.date == iso).toList(),
-                          sheet: sheet,
-                          targetUnit: isTask ? taskUnit : selectedEmp.unit,
-                          selfTask: isTask,
-                        );
-                        for (final m in c) {
-                          msgs.add(dates.length > 1
-                              ? '${formatArabicDate(d)}: $m'
-                              : m);
+                          for (final m in c) {
+                            msgs.add(prefix('${appName(who)}: $m'));
+                          }
+                        }
+                        // عدد الوحدة: نقارن اللوحة قبل التسجيل وبعده (سجل مؤقت)
+                        final already = editing == null &&
+                            multiDay &&
+                            isLeaveType(selectedType) &&
+                            recordConflictFor(records, selectedEmp.id, iso,
+                                    selectedType) !=
+                                null;
+                        if (!already) {
+                          try {
+                            final provisional = DailyRecord(
+                              id: '_provisional',
+                              date: iso,
+                              employeeId: selectedEmp.id,
+                              employeeName: shortName(selectedEmp.name),
+                              unit: isTask ? taskUnit : selectedEmp.unit,
+                              type: selectedType,
+                              penaltyReason:
+                                  isTask ? taskSubType : reasonCtrl.text.trim(),
+                              coveredBy: isTask ? '' : coveredBy,
+                            );
+                            for (final m in unitCountDropWarnings(
+                              date: d,
+                              employees: employees,
+                              recordsBefore: others,
+                              recordsAfter: [...others, provisional],
+                              jokerNames: jokerNames,
+                              weeklyJokers: weeklyJokers,
+                              rotationSwapped: rotationSwapped,
+                            )) {
+                              msgs.add(prefix(m));
+                            }
+                          } catch (_) {}
                         }
                       }
                       if (msgs.isNotEmpty) {
@@ -9770,7 +9885,7 @@ Future<bool> showRecordDialog(
                             title: const Text('خد بالك'),
                             content: SingleChildScrollView(
                               child: Text(
-                                  '${appName(who)} ${dates.length > 1 ? 'في الأيام دي' : 'في اليوم ده'}:\n${msgs.take(12).map((m) => '• $m').join('\n')}${msgs.length > 12 ? '\n…' : ''}'),
+                                  '${msgs.take(12).map((m) => '• $m').join('\n')}${msgs.length > 12 ? '\n…' : ''}'),
                             ),
                             actions: [
                               TextButton(
@@ -11008,7 +11123,18 @@ void applyJokerCellValue({
   required void Function(String, {bool isError}) onNotify,
 }) {
 data['$dayIndex'] ??= {};
+final oldCellVal = (data['$dayIndex']![jokerName] ?? '').trim();
 data['$dayIndex']![jokerName] = val;
+// طلب أحمد ٣١/١٢: نقل واحد من التناوب بإيدك من وحدته = عددها هيقل — تنبيه.
+if (currentRules.isRotationPersonName(jokerName)) {
+  final oldUnit = matchUnitKeyGlobal(oldCellVal);
+  final newUnit = matchUnitKeyGlobal(val);
+  if (oldUnit != null && oldUnit != newUnit) {
+    onNotify(
+        'تنبيه: عدد $oldUnit هيقل عشان نقلت ${shortName(jokerName)} منها بإيدك',
+        isError: true);
+  }
+}
 markManualCell(data, dayIndex, jokerName); // v8
 if (sameShort(jokerName, currentRules.moharamBasic)) {
   String? moharamJokerKey;
